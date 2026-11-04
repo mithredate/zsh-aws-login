@@ -25,32 +25,32 @@ To update, run `git pull` in the plugin directory.
 
 ## Configure ~/.aws/config
 
-Every profile must get its keys from the `login` profile. Then every profile needs the session that `aws-login` starts.
+Make one login profile for each account. `aws login` writes `login_session` into the profile that you sign in with. Do not write it by hand.
 
 ```ini
-[profile login]
+[profile login-x]
 region = eu-central-1
 
-[default]
+[profile login-y]
 region = eu-central-1
-credential_process = aws configure export-credentials --profile login --format process
 
-[profile staging]
+[profile staging-x]
 role_arn = arn:aws:iam::<account>:role/<role>
-source_profile = default
+source_profile = login-x
 region = eu-central-1
 ```
-
-`aws login` writes `login_session` into the `login` profile. Do not write it by hand.
 
 ## Use
 
 ```sh
-aws-login            # Log in.
-aws-login staging    # Log in, then run `asp staging`.
+aws-login login-x    # Sign in with login-x, then run `asp login-x`.
+aws-login login-y    # Sign in with login-y in the same terminal.
+aws-login            # Sign in with $AWS_PROFILE. If it is empty, use the default profile.
 ```
 
-A second `aws-login` in the same terminal, or in a child shell, uses the same directory.
+Without an argument, `AWS_PROFILE`, and a `default` profile, `aws-login` fails and starts nothing.
+
+A second `aws-login` in the same terminal, or in a child shell, uses the same directory. Sessions for different accounts can share it: the AWS CLI names each token file with a hash of the session ARN.
 
 ## Limits
 
