@@ -11,10 +11,10 @@ expect() {
 home=$(mktemp -d "${TMPDIR:-/tmp}/aws-login-test.XXXXXX") || exit 1
 mkdir -m 700 $home/.aws
 cat > $home/session.zsh <<EOF
-aws() { print -r -- "\$AWS_LOGIN_CACHE_DIRECTORY \$*" > $home/aws-call }
+aws() { [[ \$1 == configure ]] && return 1; print -r -- "\$AWS_LOGIN_CACHE_DIRECTORY \$*" > $home/aws-call }
 asp() { print -r -- "\$1" > $home/asp-call }
 source $plugin
-aws-login staging
+aws-login login-x
 print -r -- "\$AWS_LOGIN_CACHE_DIRECTORY" > $home/cache-dir
 zsh -f -c "source $plugin"
 [[ -d \$AWS_LOGIN_CACHE_DIRECTORY ]] && touch $home/kept-after-child
@@ -23,27 +23,181 @@ HOME=$home zsh -f $home/session.zsh
 cache_dir=$(<$home/cache-dir)
 
 expect 'the cache dir is under ~/.aws' '[[ $cache_dir == $home/.aws/aws-login.* ]]'
-expect 'aws login gets the cache dir and the login profile' '[[ $(<$home/aws-call) == "$cache_dir login --profile login" ]]'
-expect 'asp gets the profile argument' '[[ $(<$home/asp-call) == staging ]]'
+expect 'aws login gets the cache dir and the profile argument' '[[ $(<$home/aws-call) == "$cache_dir login --profile login-x" ]]'
+expect 'asp gets the profile argument' '[[ $(<$home/asp-call) == login-x ]]'
 expect 'a child shell keeps the cache dir when it exits' '[[ -e $home/kept-after-child ]]'
 expect 'the owner shell deletes the cache dir when it exits' '[[ -n $cache_dir && ! -d $cache_dir ]]'
 
 no_aws_home=$(mktemp -d "${TMPDIR:-/tmp}/aws-login-test.XXXXXX") || exit 1
-HOME=$no_aws_home zsh -f -c "aws() { touch $no_aws_home/aws-call }; source $plugin; aws-login" 2>/dev/null
+HOME=$no_aws_home zsh -f -c "aws() { [[ \$1 == login ]] && touch $no_aws_home/aws-call }; source $plugin; aws-login login-x" 2>/dev/null
 expect 'aws login does not run when the cache dir cannot be made' '[[ ! -e $no_aws_home/aws-call ]]'
+
+# Without an argument: AWS_PROFILE, then the default profile, then an error.
+# A role profile signs in with the end of its source_profile chain, and asp gets the role profile.
+# $1 = AWS_PROFILE value, $2 = profiles that aws configure list-profiles prints,
+# $3 = source_profile settings as profile=source words, $4 = the aws-login argument.
+# The fake aws prints nothing and returns 1 for a profile that has no source_profile.
+# Prints: status|aws login call|asp call.
+login_run() {
+  local h; h=$(mktemp -d "${TMPDIR:-/tmp}/aws-login-test.XXXXXX") || exit 1
+  mkdir -m 700 $h/.aws
+  HOME=$h AWS_PROFILE=$1 zsh -f -c "
+    aws() {
+      if [[ \$2 == list-profiles ]]; then
+        print -l $2
+      elif [[ \$2 == get ]]; then
+        local pair
+        for pair in $3; do [[ \${pair%%=*} == \$5 ]] && { print -r -- \${pair#*=}; return }; done
+        return 1
+      else
+        print -r -- \"\$*\" > $h/aws-call
+      fi
+    }
+    asp() { print -r -- \"\$1\" > $h/asp-call }
+    source $plugin
+    aws-login $4 2>/dev/null; print \$? > $h/status"
+  print -r -- "$(<$h/status)|$(cat $h/aws-call 2>/dev/null)|$(cat $h/asp-call 2>/dev/null)"
+  rm -rf $h
+}
+expect 'no argument uses AWS_PROFILE' '[[ $(login_run login-y "default login-y") == "0|login --profile login-y|login-y" ]]'
+expect 'no argument and no AWS_PROFILE uses default' '[[ $(login_run "" "default login-x") == "0|login --profile default|default" ]]'
+expect 'no argument, no AWS_PROFILE, no default fails' '[[ $(login_run "" "login-x") == "1||" ]]'
+expect 'a role profile signs in with its source profile' '[[ $(login_run "" "login-x staging-x" "staging-x=login-x" staging-x) == "0|login --profile login-x|staging-x" ]]'
+expect 'no argument and a role AWS_PROFILE signs in with its source profile' '[[ $(login_run staging-x "login-x staging-x" "staging-x=login-x") == "0|login --profile login-x|staging-x" ]]'
+expect 'a source_profile cycle ends and still signs in' '[[ $(login_run "" "a b" "a=b b=a" a) == "0|login --profile "[ab]"|a" ]]'
 
 # A closed window sends SIGHUP. No alive file means the shell ended on the signal, not at the end of its input.
 hup_home=$(mktemp -d "${TMPDIR:-/tmp}/aws-login-test.XXXXXX") || exit 1
 mkdir -m 700 $hup_home/.aws $hup_home/zdot
 cat > $hup_home/zdot/.zshrc <<EOF
 aws() { : }
+asp() { : }
 source $plugin
-aws-login
+aws-login login-x
 print -r -- "\$AWS_LOGIN_CACHE_DIRECTORY" > $hup_home/cache-dir
 EOF
 printf '%s\n' 'kill -HUP $$' "touch $hup_home/alive" | HOME=$hup_home ZDOTDIR=$hup_home/zdot zsh -i >/dev/null 2>&1
 hup_cache_dir=$(<$hup_home/cache-dir)
 expect 'the owner shell deletes the cache dir on SIGHUP' '[[ ! -e $hup_home/alive && -n $hup_cache_dir && ! -d $hup_cache_dir ]]'
+
+# aws-exec runs one command with keys from a profile. The keys stay in a subshell.
+# The variables that the tests read. Each run starts without them, so the terminal that runs the suite cannot change a result.
+aws_env='AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_SECURITY_TOKEN AWS_CREDENTIAL_EXPIRATION AWS_PROFILE AWS_DEFAULT_PROFILE AWS_EB_PROFILE AWS_REGION AWS_DEFAULT_REGION'
+typeset -A got
+
+# Runs aws-exec in a new shell and fills $got. Before the call, the shell has AWS_PROFILE, AWS_DEFAULT_PROFILE,
+# AWS_EB_PROFILE, and AWS_SECURITY_TOKEN set.
+# $1 = the aws-exec options, $2 = the command (default: a shell that writes the variables it has),
+# $3 = more setup for the shell before the call.
+# The fake aws: profile broken fails the export. Profile garbled prints an export that fails when loaded.
+# Profile bare exports no session token and has no region.
+# Any other profile exports key-, secret-, and token-<profile> and has the region region-of-<profile>.
+# $got has status, export-call, region-call, and stderr, and child.<VAR> and parent.<VAR> for each variable
+# of $aws_env. The parent values are from after the call. <unset> means that the variable was not set.
+exec_run() {
+  local h; h=$(mktemp -d "${TMPDIR:-/tmp}/aws-login-test.XXXXXX") || exit 1
+  cat > $h/dump.zsh <<EOF
+dump() {
+  local v
+  for v in $aws_env; do print -r -- "\${1}.\$v=\${(P)v-<unset>}"; done
+}
+EOF
+  cat > $h/child.zsh <<EOF
+source $h/dump.zsh
+dump child > $h/child-vars
+EOF
+  cat > $h/run.zsh <<EOF
+unset $aws_env
+aws() {
+  case "\$2" in
+    export-credentials)
+      print -r -- "\$*" > $h/export-call
+      [[ \$4 == broken ]] && return 1
+      [[ \$4 == garbled ]] && { print -r -- false; return }
+      print -r -- "export AWS_ACCESS_KEY_ID=key-\$4"
+      print -r -- "export AWS_SECRET_ACCESS_KEY=secret-\$4"
+      [[ \$4 == bare ]] || print -r -- "export AWS_SESSION_TOKEN=token-\$4" ;;
+    get)
+      print -r -- "\$*" > $h/region-call
+      [[ \$5 == bare ]] && return 1
+      print -r -- "region-of-\$5" ;;
+  esac
+}
+source $plugin
+source $h/dump.zsh
+export AWS_PROFILE=pinned AWS_DEFAULT_PROFILE=pinned AWS_EB_PROFILE=pinned AWS_SECURITY_TOKEN=old-security
+$3
+aws-exec $1 ${2:-zsh -f $h/child.zsh}
+print \$? > $h/status
+dump parent > $h/parent-vars
+EOF
+  zsh -f $h/run.zsh 2> $h/stderr
+  got=()
+  local line f
+  for f in child-vars parent-vars; do
+    for line in ${(f)"$(cat $h/$f 2>/dev/null)"}; do got[${line%%=*}]=${line#*=}; done
+  done
+  got[status]=$(<$h/status)
+  got[export-call]=$(cat $h/export-call 2>/dev/null)
+  got[region-call]=$(cat $h/region-call 2>/dev/null)
+  got[stderr]=$(<$h/stderr)
+  rm -rf $h
+}
+
+exec_run "-p login-y"
+expect 'aws-exec returns 0 when the command succeeds' '[[ $got[status] == 0 ]]'
+expect 'aws-exec -p gets the keys of the profile you name' '[[ $got[export-call] == "configure export-credentials --profile login-y --format env" ]]'
+expect 'the command sees the access key' '[[ $got[child.AWS_ACCESS_KEY_ID] == key-login-y ]]'
+expect 'the command sees the secret key' '[[ $got[child.AWS_SECRET_ACCESS_KEY] == secret-login-y ]]'
+expect 'the command sees the session token' '[[ $got[child.AWS_SESSION_TOKEN] == token-login-y ]]'
+expect 'aws-exec -p reads the region of the profile you name' '[[ $got[region-call] == "configure get region --profile login-y" ]]'
+expect 'the command sees AWS_REGION from the profile' '[[ $got[child.AWS_REGION] == region-of-login-y ]]'
+expect 'the command sees AWS_DEFAULT_REGION from the profile' '[[ $got[child.AWS_DEFAULT_REGION] == region-of-login-y ]]'
+expect 'the command sees no profile variable' '[[ $got[child.AWS_PROFILE]$got[child.AWS_DEFAULT_PROFILE]$got[child.AWS_EB_PROFILE] == "<unset><unset><unset>" ]]'
+expect 'the terminal has no key or token after the call' '[[ $got[parent.AWS_ACCESS_KEY_ID]$got[parent.AWS_SECRET_ACCESS_KEY]$got[parent.AWS_SESSION_TOKEN] == "<unset><unset><unset>" ]]'
+expect 'the terminal has no region after the call' '[[ $got[parent.AWS_REGION]$got[parent.AWS_DEFAULT_REGION] == "<unset><unset>" ]]'
+expect 'the terminal keeps its profile after the call' '[[ $got[parent.AWS_PROFILE] == pinned ]]'
+
+exec_run ""
+expect 'aws-exec uses the default profile and ignores AWS_PROFILE' '[[ $got[export-call] == "configure export-credentials --profile default --format env" ]]'
+
+exec_run "-p broken"
+expect 'aws-exec returns the status of the failed export' '[[ $got[status] == 1 ]]'
+expect 'aws-exec runs nothing when the export fails' '[[ -z $got[child.AWS_ACCESS_KEY_ID] ]]'
+
+exec_run "-p garbled"
+expect 'aws-exec returns the status of an export that does not load' '[[ $got[status] == 1 ]]'
+expect 'aws-exec runs nothing when the export does not load' '[[ -z $got[child.AWS_ACCESS_KEY_ID] ]]'
+
+exec_run "-p login-y" "" "export AWS_REGION=parent-region AWS_DEFAULT_REGION=parent-default-region"
+expect 'a region in the terminal wins over the profile region' '[[ $got[child.AWS_REGION] == parent-region ]]'
+expect 'a default region in the terminal wins over the profile region' '[[ $got[child.AWS_DEFAULT_REGION] == parent-default-region ]]'
+
+exec_run "" "zsh -fc 'exit 7'"
+expect 'aws-exec returns the status of the command' '[[ $got[status] == 7 ]]'
+
+# The profile bare has no session token and no region. The terminal has old keys that must not reach the command.
+exec_run "-p bare" "" "export AWS_ACCESS_KEY_ID=old-key AWS_SESSION_TOKEN=old-token AWS_CREDENTIAL_EXPIRATION=old-expiry"
+expect 'the command sees the new access key, not the old one' '[[ $got[child.AWS_ACCESS_KEY_ID] == key-bare ]]'
+expect 'the command sees no old session token' '[[ $got[child.AWS_SESSION_TOKEN] == "<unset>" ]]'
+expect 'the command sees no old credential expiration' '[[ $got[child.AWS_CREDENTIAL_EXPIRATION] == "<unset>" ]]'
+expect 'the command sees no AWS_SECURITY_TOKEN' '[[ $got[child.AWS_SECURITY_TOKEN] == "<unset>" ]]'
+expect 'the command sees no region when the profile has none' '[[ $got[child.AWS_REGION] == "<unset>" ]]'
+expect 'the terminal keeps its own session token' '[[ $got[parent.AWS_SESSION_TOKEN] == old-token ]]'
+
+# The first condition shows that the trace is on. The second is the point: no key reaches stderr.
+exec_run "-p login-y" "" "setopt xtrace"
+expect 'aws-exec keeps the keys out of xtrace' '[[ $got[stderr] == *aws-exec* && $got[stderr] != *secret-* ]]'
+
+# $1 = the aws-exec options, with no command. Prints: status|whether aws ran.
+exec_usage() {
+  local h; h=$(mktemp -d "${TMPDIR:-/tmp}/aws-login-test.XXXXXX") || exit 1
+  zsh -f -c "aws() { touch $h/aws-call }; source $plugin; aws-exec $1 2>/dev/null; print \$? > $h/status" 2>/dev/null
+  print -r -- "$(<$h/status)|$([[ -e $h/aws-call ]] && print aws ran || print no aws)"
+  rm -rf $h
+}
+expect 'aws-exec without a command fails and calls no aws' '[[ $(exec_usage "") == "1|no aws" ]]'
+expect 'aws-exec -p without a command fails and calls no aws' '[[ $(exec_usage "-p login-y") == "1|no aws" ]]'
 
 rm -rf $home $no_aws_home $hup_home
 exit $failed

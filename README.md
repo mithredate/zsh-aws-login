@@ -25,37 +25,53 @@ To update, run `git pull` in the plugin directory.
 
 ## Configure ~/.aws/config
 
-Every profile must get its keys from the `login` profile. Then every profile needs the session that `aws-login` starts.
+Make one login profile for each account. `aws login` writes `login_session` into the profile that you sign in with. Do not write it by hand.
 
 ```ini
-[profile login]
+[profile login-x]
 region = eu-central-1
 
-[default]
+[profile login-y]
 region = eu-central-1
-credential_process = aws configure export-credentials --profile login --format process
 
-[profile staging]
+[profile staging-x]
 role_arn = arn:aws:iam::<account>:role/<role>
-source_profile = default
+source_profile = login-x
 region = eu-central-1
 ```
-
-`aws login` writes `login_session` into the `login` profile. Do not write it by hand.
 
 ## Use
 
 ```sh
-aws-login            # Log in.
-aws-login staging    # Log in, then run `asp staging`.
+aws-login login-x    # Sign in with login-x, then run `asp login-x`.
+aws-login login-y    # Sign in with login-y in the same terminal.
+aws-login staging-x  # Sign in with the profile that staging-x chains to by source_profile, then run `asp staging-x`.
+aws-login            # Sign in with $AWS_PROFILE. If it is empty, use the default profile.
 ```
 
-A second `aws-login` in the same terminal, or in a child shell, uses the same directory.
+Without an argument, `AWS_PROFILE`, and a `default` profile, `aws-login` fails and starts nothing.
+
+A second `aws-login` in the same terminal, or in a child shell, uses the same directory. Sessions for different accounts can share it: the AWS CLI names each token file with a hash of the session ARN.
+
+### Tools that cannot read a login session
+
+Some tools use an AWS SDK that is older than `aws login`. An example is an older Terraform AWS provider, which fails with `no valid credential sources`. Run such a tool with `aws-exec`:
+
+```sh
+aws-exec terraform plan                # Run one command with keys from the default profile.
+aws-exec -p login-y terraform plan     # Run one command with keys from login-y.
+```
+
+`aws-exec` gets fresh keys with `aws configure export-credentials`. In a subshell, it unsets the keys and tokens that the terminal already has, exports the fresh keys, unsets `AWS_PROFILE`, `AWS_DEFAULT_PROFILE`, and `AWS_EB_PROFILE`, and runs the command. A set profile can take the place of the exported keys in some tools. The terminal keeps no keys.
+
+Without `-p`, `aws-exec` uses the profile `default` and ignores `AWS_PROFILE`. It sets `AWS_REGION` and `AWS_DEFAULT_REGION` from the profile when the terminal has none.
 
 ## Limits
 
 - The AWS CLI keeps the keys of each role in `~/.aws/cli/cache` as plain JSON. Any process that can read the file can use the keys until they expire.
 - If the owner shell gets `SIGKILL`, the directory stays.
+- Keys from a login profile can have as little as 5 minutes left when `aws-exec` gets them, because the AWS CLI refreshes them only in their last 5 minutes. For a Terraform apply, run `aws-exec terraform plan -out=tfplan`, then `aws-exec terraform apply tfplan`, so that no prompt waits for you while the keys run out.
+- A tool that names a profile in its own configuration, such as `profile` in a Terraform provider block, reads that profile and not the exported keys.
 
 ## Test
 
