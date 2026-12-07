@@ -52,10 +52,22 @@ Without an argument, `AWS_PROFILE`, and a `default` profile, `aws-login` fails a
 
 A second `aws-login` in the same terminal, or in a child shell, uses the same directory. Sessions for different accounts can share it: the AWS CLI names each token file with a hash of the session ARN.
 
+### Tools that cannot read a login session
+
+Some tools use an AWS SDK that is older than `aws login`. An example is an older Terraform AWS provider, which fails with `no valid credential sources`. Run such a tool with `aws-exec`:
+
+```sh
+aws-exec terraform plan                # Run one command with keys from the default profile.
+aws-exec -p login-y terraform plan     # Run one command with keys from login-y.
+```
+
+`aws-exec` gets fresh keys with `aws configure export-credentials`. In a subshell, it exports them, unsets `AWS_PROFILE`, `AWS_DEFAULT_PROFILE`, and `AWS_EB_PROFILE`, and runs the command. A set profile can take the place of the exported keys in some tools. The terminal keeps no keys.
+
 ## Limits
 
 - The AWS CLI keeps the keys of each role in `~/.aws/cli/cache` as plain JSON. Any process that can read the file can use the keys until they expire.
 - If the owner shell gets `SIGKILL`, the directory stays.
+- Keys from `aws-exec` do not refresh. A command that runs longer than their lifetime fails when they expire.
 
 ## Test
 

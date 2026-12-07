@@ -63,5 +63,33 @@ printf '%s\n' 'kill -HUP $$' "touch $hup_home/alive" | HOME=$hup_home ZDOTDIR=$h
 hup_cache_dir=$(<$hup_home/cache-dir)
 expect 'the owner shell deletes the cache dir on SIGHUP' '[[ ! -e $hup_home/alive && -n $hup_cache_dir && ! -d $hup_cache_dir ]]'
 
-rm -rf $home $no_aws_home $hup_home
+# aws-exec runs one command with keys from a profile. The keys and the unset profile stay in a subshell.
+# $1 = the aws-exec options. Prints: status|aws call|what the command saw|key and profile in the shell after.
+exec_run() {
+  local h; h=$(mktemp -d "${TMPDIR:-/tmp}/aws-login-test.XXXXXX") || exit 1
+  cat > $h/run.zsh <<EOF
+aws() {
+  print -r -- "\$*" > $h/aws-call
+  [[ \$4 == broken ]] && return 1
+  print -r -- "export AWS_ACCESS_KEY_ID=key-\$4"
+}
+source $plugin
+export AWS_PROFILE=pinned AWS_DEFAULT_PROFILE=pinned
+aws-exec $1 zsh -fc 'print -r -- "\$AWS_ACCESS_KEY_ID \${AWS_PROFILE-unset} \${AWS_DEFAULT_PROFILE-unset}" > $h/seen'
+print \$? > $h/status
+print -r -- "\${AWS_ACCESS_KEY_ID-unset} \$AWS_PROFILE" > $h/after
+EOF
+  zsh -f $h/run.zsh 2>/dev/null
+  print -r -- "$(<$h/status)|$(cat $h/aws-call 2>/dev/null)|$(cat $h/seen 2>/dev/null)|$(<$h/after)"
+  rm -rf $h
+}
+expect 'aws-exec uses the default profile' '[[ $(exec_run "") == "0|configure export-credentials --profile default --format env|key-default unset unset|unset pinned" ]]'
+expect 'aws-exec -p uses the profile you name' '[[ $(exec_run "-p login-y") == "0|configure export-credentials --profile login-y --format env|key-login-y unset unset|unset pinned" ]]'
+expect 'aws-exec runs nothing when the export fails' '[[ $(exec_run "-p broken") == "1|configure export-credentials --profile broken --format env||unset pinned" ]]'
+
+usage_home=$(mktemp -d "${TMPDIR:-/tmp}/aws-login-test.XXXXXX") || exit 1
+zsh -f -c "aws() { touch $usage_home/aws-call }; source $plugin; aws-exec 2>/dev/null; print \$? > $usage_home/status" 2>/dev/null
+expect 'aws-exec without a command fails and calls no aws' '[[ $(<$usage_home/status) == 1 && ! -e $usage_home/aws-call ]]'
+
+rm -rf $home $no_aws_home $hup_home $usage_home
 exit $failed
