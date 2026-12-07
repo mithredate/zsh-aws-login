@@ -62,13 +62,16 @@ aws-exec terraform plan                # Run one command with keys from the defa
 aws-exec -p login-y terraform plan     # Run one command with keys from login-y.
 ```
 
-`aws-exec` gets fresh keys with `aws configure export-credentials`. In a subshell, it exports them, unsets `AWS_PROFILE`, `AWS_DEFAULT_PROFILE`, and `AWS_EB_PROFILE`, and runs the command. A set profile can take the place of the exported keys in some tools. The terminal keeps no keys.
+`aws-exec` gets fresh keys with `aws configure export-credentials`. In a subshell, it unsets the keys and tokens that the terminal already has, exports the fresh keys, unsets `AWS_PROFILE`, `AWS_DEFAULT_PROFILE`, and `AWS_EB_PROFILE`, and runs the command. A set profile can take the place of the exported keys in some tools. The terminal keeps no keys.
+
+Without `-p`, `aws-exec` uses the profile `default` and ignores `AWS_PROFILE`. It sets `AWS_REGION` and `AWS_DEFAULT_REGION` from the profile when the terminal has none.
 
 ## Limits
 
 - The AWS CLI keeps the keys of each role in `~/.aws/cli/cache` as plain JSON. Any process that can read the file can use the keys until they expire.
 - If the owner shell gets `SIGKILL`, the directory stays.
-- Keys from `aws-exec` do not refresh. A command that runs longer than their lifetime fails when they expire.
+- Keys from a login profile can have as little as 5 minutes left when `aws-exec` gets them, because the AWS CLI refreshes them only in their last 5 minutes. For a Terraform apply, run `aws-exec terraform plan -out=tfplan`, then `aws-exec terraform apply tfplan`, so that no prompt waits for you while the keys run out.
+- A tool that names a profile in its own configuration, such as `profile` in a Terraform provider block, reads that profile and not the exported keys.
 
 ## Test
 

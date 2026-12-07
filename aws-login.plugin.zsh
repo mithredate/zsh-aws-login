@@ -31,8 +31,10 @@ aws-login() {
 compctl -K _aws_profiles aws-login
 
 # Runs one command with keys exported from a profile, for tools whose AWS SDK cannot read a login session.
-# The keys and the unset profile variables stay in a subshell. Profile: -p <profile>, else default.
+# The keys stay in a subshell. Profile: -p <profile>, else default. AWS_PROFILE is ignored.
 aws-exec() {
+  # Tracing would print the keys.
+  setopt local_options no_xtrace
   local profile=default
   if [[ "$1" == -p ]]; then
     profile=$2
@@ -42,11 +44,14 @@ aws-exec() {
     print -u2 "usage: aws-exec [-p <profile>] <command> [args...]"
     return 1
   fi
-  local exports
+  local exports region
   exports="$(aws configure export-credentials --profile "$profile" --format env)" || return
+  region=$(aws configure get region --profile "$profile")
   (
-    eval "$exports"
+    unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_SECURITY_TOKEN AWS_CREDENTIAL_EXPIRATION
     unset AWS_PROFILE AWS_DEFAULT_PROFILE AWS_EB_PROFILE
+    eval "$exports" || exit
+    [[ -n "$region" ]] && export AWS_REGION=${AWS_REGION:-$region} AWS_DEFAULT_REGION=${AWS_DEFAULT_REGION:-$region}
     "$@"
   )
 }
