@@ -11,7 +11,7 @@ expect() {
 home=$(mktemp -d "${TMPDIR:-/tmp}/aws-login-test.XXXXXX") || exit 1
 mkdir -m 700 $home/.aws
 cat > $home/session.zsh <<EOF
-aws() { print -r -- "\$AWS_LOGIN_CACHE_DIRECTORY \$*" > $home/aws-call }
+aws() { [[ \$1 == configure ]] && return 1; print -r -- "\$AWS_LOGIN_CACHE_DIRECTORY \$*" > $home/aws-call }
 asp() { print -r -- "\$1" > $home/asp-call }
 source $plugin
 aws-login login-x
@@ -29,25 +29,42 @@ expect 'a child shell keeps the cache dir when it exits' '[[ -e $home/kept-after
 expect 'the owner shell deletes the cache dir when it exits' '[[ -n $cache_dir && ! -d $cache_dir ]]'
 
 no_aws_home=$(mktemp -d "${TMPDIR:-/tmp}/aws-login-test.XXXXXX") || exit 1
-HOME=$no_aws_home zsh -f -c "aws() { touch $no_aws_home/aws-call }; source $plugin; aws-login login-x" 2>/dev/null
+HOME=$no_aws_home zsh -f -c "aws() { [[ \$1 == login ]] && touch $no_aws_home/aws-call }; source $plugin; aws-login login-x" 2>/dev/null
 expect 'aws login does not run when the cache dir cannot be made' '[[ ! -e $no_aws_home/aws-call ]]'
 
 # Without an argument: AWS_PROFILE, then the default profile, then an error.
-# $1 = AWS_PROFILE value, $2 = profiles that aws configure list-profiles prints.
-no_arg() {
+# A role profile signs in with the end of its source_profile chain, and asp gets the role profile.
+# $1 = AWS_PROFILE value, $2 = profiles that aws configure list-profiles prints,
+# $3 = source_profile settings as profile=source words, $4 = the aws-login argument.
+# The fake aws prints nothing and returns 1 for a profile that has no source_profile.
+# Prints: status|aws login call|asp call.
+login_run() {
   local h; h=$(mktemp -d "${TMPDIR:-/tmp}/aws-login-test.XXXXXX") || exit 1
   mkdir -m 700 $h/.aws
   HOME=$h AWS_PROFILE=$1 zsh -f -c "
-    aws() { if [[ \$1 == configure ]]; then print -l $2; else print -r -- \"\$*\" > $h/aws-call; fi }
+    aws() {
+      if [[ \$2 == list-profiles ]]; then
+        print -l $2
+      elif [[ \$2 == get ]]; then
+        local pair
+        for pair in $3; do [[ \${pair%%=*} == \$5 ]] && { print -r -- \${pair#*=}; return }; done
+        return 1
+      else
+        print -r -- \"\$*\" > $h/aws-call
+      fi
+    }
     asp() { print -r -- \"\$1\" > $h/asp-call }
     source $plugin
-    aws-login 2>/dev/null; print \$? > $h/status"
+    aws-login $4 2>/dev/null; print \$? > $h/status"
   print -r -- "$(<$h/status)|$(cat $h/aws-call 2>/dev/null)|$(cat $h/asp-call 2>/dev/null)"
   rm -rf $h
 }
-expect 'no argument uses AWS_PROFILE' '[[ $(no_arg login-y "default login-y") == "0|login --profile login-y|login-y" ]]'
-expect 'no argument and no AWS_PROFILE uses default' '[[ $(no_arg "" "default login-x") == "0|login --profile default|default" ]]'
-expect 'no argument, no AWS_PROFILE, no default fails' '[[ $(no_arg "" "login-x") == "1||" ]]'
+expect 'no argument uses AWS_PROFILE' '[[ $(login_run login-y "default login-y") == "0|login --profile login-y|login-y" ]]'
+expect 'no argument and no AWS_PROFILE uses default' '[[ $(login_run "" "default login-x") == "0|login --profile default|default" ]]'
+expect 'no argument, no AWS_PROFILE, no default fails' '[[ $(login_run "" "login-x") == "1||" ]]'
+expect 'a role profile signs in with its source profile' '[[ $(login_run "" "login-x staging-x" "staging-x=login-x" staging-x) == "0|login --profile login-x|staging-x" ]]'
+expect 'no argument and a role AWS_PROFILE signs in with its source profile' '[[ $(login_run staging-x "login-x staging-x" "staging-x=login-x") == "0|login --profile login-x|staging-x" ]]'
+expect 'a source_profile cycle ends and still signs in' '[[ $(login_run "" "a b" "a=b b=a" a) == "0|login --profile "[ab]"|a" ]]'
 
 # A closed window sends SIGHUP. No alive file means the shell ended on the signal, not at the end of its input.
 hup_home=$(mktemp -d "${TMPDIR:-/tmp}/aws-login-test.XXXXXX") || exit 1

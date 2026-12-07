@@ -45,6 +45,7 @@ region = eu-central-1
 ```sh
 aws-login login-x    # Sign in with login-x, then run `asp login-x`.
 aws-login login-y    # Sign in with login-y in the same terminal.
+aws-login staging-x  # Sign in with the profile that staging-x chains to by source_profile, then run `asp staging-x`.
 aws-login            # Sign in with $AWS_PROFILE. If it is empty, use the default profile.
 ```
 
