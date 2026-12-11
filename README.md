@@ -66,6 +66,8 @@ aws-exec -p login-y terraform plan     # Run one command with keys from login-y.
 
 Without `-p`, `aws-exec` uses the profile `default` and ignores `AWS_PROFILE`. It sets `AWS_REGION` and `AWS_DEFAULT_REGION` from the profile when the terminal has none.
 
+Tab completion works after `-p` (profiles) and for the command and its own arguments, for example `aws-exec terraform pl<TAB>`.
+
 ## Limits
 
 - The AWS CLI keeps the keys of each role in `~/.aws/cli/cache` as plain JSON. Any process that can read the file can use the keys until they expire.

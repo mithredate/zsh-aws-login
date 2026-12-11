@@ -55,6 +55,9 @@ aws-exec() {
     "$@"
   )
 }
+# -p completes profiles as aws-login does. The rest completes the command, then the command's own arguments.
+_aws_exec() { _arguments '-p[profile]:profile:{_aws_profiles; compadd -a reply}' '*:: :_normal' }
+(( $+functions[compdef] )) && compdef _aws_exec aws-exec
 
 # Child shells inherit the variables. Only the shell that made the dir may delete it.
 _aws_login_delete_cache() {
