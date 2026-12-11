@@ -52,9 +52,14 @@ aws-exec() {
     unset AWS_PROFILE AWS_DEFAULT_PROFILE AWS_EB_PROFILE
     eval "$exports" || exit
     [[ -n "$region" ]] && export AWS_REGION=${AWS_REGION:-$region} AWS_DEFAULT_REGION=${AWS_DEFAULT_REGION:-$region}
+    # An alias for the command runs as its definition.
+    [[ -n $aliases[$1] ]] && set -- ${(z)aliases[$1]} "${@:2}"
     "$@"
   )
 }
+# -p completes profiles as aws-login does. The rest completes the command, then the command's own arguments.
+_aws_exec() { _arguments '-p[profile]:profile:{_aws_profiles; compadd -a reply}' '*:: :_normal' }
+(( $+functions[compdef] )) && compdef _aws_exec aws-exec
 
 # Child shells inherit the variables. Only the shell that made the dir may delete it.
 _aws_login_delete_cache() {
