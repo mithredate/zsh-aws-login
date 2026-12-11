@@ -52,6 +52,8 @@ aws-exec() {
     unset AWS_PROFILE AWS_DEFAULT_PROFILE AWS_EB_PROFILE
     eval "$exports" || exit
     [[ -n "$region" ]] && export AWS_REGION=${AWS_REGION:-$region} AWS_DEFAULT_REGION=${AWS_DEFAULT_REGION:-$region}
+    # An alias for the command runs as its definition.
+    [[ -n $aliases[$1] ]] && set -- ${(z)aliases[$1]} "${@:2}"
     "$@"
   )
 }

@@ -199,5 +199,8 @@ exec_usage() {
 expect 'aws-exec without a command fails and calls no aws' '[[ $(exec_usage "") == "1|no aws" ]]'
 expect 'aws-exec -p without a command fails and calls no aws' '[[ $(exec_usage "-p login-y") == "1|no aws" ]]'
 
+# Aliases are not expanded inside a function, so aws-exec expands an alias for the command itself.
+expect 'aws-exec runs an alias for the command' '[[ $(zsh -f -c "aws() { print -r -- AWS_ACCESS_KEY_ID=k }; source $plugin; alias say=\"print -r -- got\"; aws-exec say it") == "got it" ]]'
+
 rm -rf $home $no_aws_home $hup_home
 exit $failed
