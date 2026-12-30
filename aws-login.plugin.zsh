@@ -62,8 +62,7 @@ _aws_login_readonly() {
   # rm has printed why it failed. The terminal keeps its variables, so its exit tries again.
   [[ ! -e $_aws_login_readonly_session ]] && _aws_login_delete_cache || return
   unset AWS_LOGIN_CACHE_DIRECTORY AWS_LOGIN_CACHE_OWNER_PID
-  # Exported keys take priority over a profile.
-  unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_SECURITY_TOKEN AWS_CREDENTIAL_EXPIRATION
+  _aws_login_unset_keys
   # asp reads the profile list from these files.
   export AWS_CONFIG_FILE=$HOME/.aws/claude/config AWS_SHARED_CREDENTIALS_FILE=$HOME/.aws/claude/credentials
   asp "$profiles[1]"
@@ -74,6 +73,11 @@ _aws_login_leave_readonly() {
   [[ "${AWS_CONFIG_FILE:-}" == "$HOME/.aws/claude/config" ]] || return 0
   unset AWS_CONFIG_FILE AWS_SHARED_CREDENTIALS_FILE
   unset AWS_PROFILE AWS_DEFAULT_PROFILE AWS_EB_PROFILE AWS_PROFILE_REGION
+}
+
+# Exported keys take priority over a profile.
+_aws_login_unset_keys() {
+  unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_SECURITY_TOKEN AWS_CREDENTIAL_EXPIRATION
 }
 
 # Runs in a subshell, so the admin session and the keys never reach the terminal.
@@ -153,7 +157,7 @@ aws-exec() {
   exports="$(aws configure export-credentials --profile "$profile" --format env)" || return
   region=$(aws configure get region --profile "$profile")
   (
-    unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_SECURITY_TOKEN AWS_CREDENTIAL_EXPIRATION
+    _aws_login_unset_keys
     unset AWS_PROFILE AWS_DEFAULT_PROFILE AWS_EB_PROFILE
     eval "$exports" || exit
     [[ -n "$region" ]] && export AWS_REGION=${AWS_REGION:-$region} AWS_DEFAULT_REGION=${AWS_DEFAULT_REGION:-$region}
