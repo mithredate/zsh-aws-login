@@ -80,6 +80,8 @@ _aws_login_write_readonly_keys() {
   setopt local_options no_xtrace
   # A sign-in that outlives the shell makes the deleted directory again.
   trap _aws_login_delete_readonly_session EXIT
+  # A subshell that Ctrl-C ends runs no EXIT trap.
+  trap 'exit 130' INT
   _aws_login_leave_readonly
   local session_dir=$_aws_login_readonly_session profile
   export AWS_LOGIN_CACHE_DIRECTORY=$session_dir

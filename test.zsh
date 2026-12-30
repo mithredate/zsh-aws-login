@@ -278,6 +278,12 @@ source $plugin
 EOF
 }
 
+# Waits up to 10 seconds until the condition $1 holds.
+wait_until() {
+  repeat 100; do eval "$1" && return; sleep 0.1; done
+  return 1
+}
+
 # Runs the commands $1 in a new terminal of $ro_home.
 terminal() {
   HOME=$ro_home PATH=$ro_home/bin:$PATH zsh -f -c "unset $terminal_env; source $ro_home/terminal.zsh; $1"
@@ -427,6 +433,19 @@ terminal "aws-login -r
   aws-exec -p claude-x env > $ro_home/exec-env" 2>/dev/null
 expect 'aws-exec without -p fails after -r' '[[ $(<$ro_home/exec-status) != 0 && ! -e $ro_home/exec-ran ]]'
 expect 'aws-exec -p runs the command with the read-only keys after -r' '[[ $(grep "^AWS_ACCESS_KEY_ID=" $ro_home/exec-env) == AWS_ACCESS_KEY_ID=key-role-x-1 ]]'
+
+# Ctrl-C and a closed window end each process of the job, so the subshell that called aws-login -r cannot clean up.
+# $1 = the signal. Prints the sign-ins and the admin sessions that are left.
+signal_in_subshell() {
+  new_ro_home
+  print -r -- "kill -$1 \$(cat \$HOME/subshell) \$PPID; exit 1" > $ro_home/on-login
+  terminal "(print \$sysparams[pid] > $ro_home/subshell; aws-login -r); :" 2>/dev/null
+  wait_until '[[ -z $(admin_dirs) ]]'
+  print "$(grep -c "^aws login" $ro_home/calls)|$(admin_dirs)"
+  rm -rf $ro_home
+}
+expect 'Ctrl-C in a subshell leaves no admin session' '[[ $(signal_in_subshell INT) == "1|" ]]'
+expect 'SIGHUP in a subshell leaves no admin session' '[[ $(signal_in_subshell HUP) == "1|" ]]'
 
 # $1 = the list, $2 = the on-login script. The terminal has an earlier admin session and exported keys.
 ro_failure_env() {
