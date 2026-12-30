@@ -516,7 +516,7 @@ expect 'one failed AssumeRole does not change the terminal' '[[ $(ro_failure_env
 
 # rm cannot delete the directory that $ro_home/undeletable names. The terminal has an earlier admin session.
 # $1 = commands before -r, $2 = the on-login script. Prints the result, and the admin sessions after rm works again and the shell exits.
-failed_deletion() {
+new_ro_home_with_rm() {
   new_ro_home
   cat > $ro_home/bin/rm <<'EOF'
 #!/bin/sh
@@ -524,6 +524,9 @@ failed_deletion() {
 exec /bin/rm "$@"
 EOF
   chmod +x $ro_home/bin/rm
+}
+failed_deletion() {
+  new_ro_home_with_rm
   terminal "aws-login login-x; $1; { $dump_env } > $ro_home/before
     print -r -- '$2' > $ro_home/on-login
     aws-login -r && print -n worked || print -n failed
@@ -535,6 +538,20 @@ EOF
 }
 expect '-r fails when it cannot delete its admin session' '[[ $(failed_deletion : "echo \$AWS_LOGIN_CACHE_DIRECTORY > \$HOME/undeletable") == "failed|same env|" ]]'
 expect '-r fails when it cannot delete the earlier admin session' '[[ $(failed_deletion "print -r -- \$AWS_LOGIN_CACHE_DIRECTORY > \$HOME/undeletable" "") == "failed|same env|" ]]'
+
+# The first -r cannot delete its admin session. $1 = commands before the second -r.
+# Prints the result of the second -r, the sign-ins, and the admin sessions after rm works again and the shell exits.
+retry_after_failed_deletion() {
+  new_ro_home_with_rm
+  print -r -- 'echo $AWS_LOGIN_CACHE_DIRECTORY > $HOME/undeletable' > $ro_home/on-login
+  terminal "aws-login -r; rm $ro_home/on-login; $1
+    aws-login -r && print -n worked || print -n failed
+    rm -f $ro_home/undeletable; :" 2>/dev/null
+  print "|$(grep -c '^aws login' $ro_home/calls)|$(admin_dirs)"
+  rm -rf $ro_home
+}
+expect 'a second -r deletes the admin session that the first one could not delete' '[[ $(retry_after_failed_deletion "rm \$HOME/undeletable") == "worked|2|" ]]'
+expect 'a second -r opens no browser while the admin session of the first one cannot be deleted' '[[ $(retry_after_failed_deletion :) == "failed|1|" ]]'
 
 # Runs the lines from stdin in an interactive shell of $ro_home. Returns when the shell and all its children ended.
 interactive() {

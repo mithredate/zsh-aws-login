@@ -53,6 +53,9 @@ _aws_login_readonly() {
   fi
   # Global, because the exit hook reads it when the shell ends during the sign-in.
   typeset -g _aws_login_readonly_session
+  # The variable holds one directory, so a session that an earlier run could not delete goes first.
+  _aws_login_delete_readonly_session
+  [[ ! -e $_aws_login_readonly_session ]] || return 1
   _aws_login_readonly_session=$(mktemp -d "$HOME/.aws/aws-login.XXXXXX") || return
   {
     (_aws_login_write_readonly_keys $profiles) || return
