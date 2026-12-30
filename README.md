@@ -53,6 +53,55 @@ Without an argument, `AWS_PROFILE`, and a `default` profile, `aws-login` fails a
 
 A second `aws-login` in the same terminal, or in a child shell, uses the same directory. Sessions for different accounts can share it: the AWS CLI names each token file with a hash of the session ARN.
 
+### Read-only keys for Claude
+
+An `aws-login` session belongs to one terminal, and it is often an admin session. Claude Code can read AWS through an MCP server that runs outside that terminal. `aws-login -r` gives it keys of read-only roles after one browser sign-in, and never the admin session.
+
+1. Add one profile for each read-only role to `~/.aws/config`. Each one needs `role_arn`, `source_profile`, and `region`. `duration_seconds` is optional. Without it, the keys last as long as the STS default, which is one hour.
+
+   ```ini
+   [profile claude-x]
+   role_arn = arn:aws:iam::<account>:role/<read-only role>
+   source_profile = login-x
+   region = eu-central-1
+   duration_seconds = 43200
+   ```
+
+2. Name the profiles in `~/.zshrc`, separated by spaces. The browser sign-in uses the login profile of the first one, so it must be able to assume every role in the list.
+
+   ```sh
+   AWS_LOGIN_READONLY_PROFILES="claude-x claude-y"
+   ```
+
+3. Point the MCP server at the two files that `aws-login -r` writes:
+
+   ```sh
+   AWS_CONFIG_FILE=~/.aws/claude/config
+   AWS_SHARED_CREDENTIALS_FILE=~/.aws/claude/credentials
+   ```
+
+   If the configuration of the MCP server does not expand `~`, write the full paths.
+
+Then run it:
+
+```sh
+aws-login -r                            # Sign in with login-x, write the keys of claude-x and claude-y, then run `asp claude-x`.
+aws-exec -p claude-y aws s3 ls          # Run one command with the read-only keys of claude-y.
+aws-login                               # Leave the read-only profile and sign in as in a new terminal.
+```
+
+`~/.aws/claude/credentials` holds the keys of each read-only profile, and `~/.aws/claude/config` holds its region. Each run asks STS for new keys and replaces both files. If the sign-in or one role fails, both files and the terminal stay as they were.
+
+After `aws-login -r`, the terminal uses the two files and holds no admin session. The plugin deletes the session of `-r`, and also an earlier `aws-login` session of the same shell. The files have no `default` profile, so `aws-exec` needs `-p` there.
+
+Both files stay when the terminal closes, so Claude keeps its access until the keys expire. To end the access early, delete the credentials file:
+
+```sh
+rm ~/.aws/claude/credentials
+```
+
+A process that has already read the keys can still use them until they expire.
+
 ### Tools that cannot read a login session
 
 Some tools use an AWS SDK that is older than `aws login`. An example is an older Terraform AWS provider, which fails with `no valid credential sources`. Run such a tool with `aws-exec`:
@@ -71,6 +120,7 @@ Tab completion works after `-p` (profiles) and for the command and its own argum
 ## Limits
 
 - The AWS CLI keeps the keys of each role in `~/.aws/cli/cache` as plain JSON. Any process that can read the file can use the keys until they expire.
+- `aws-login -r` keeps the read-only keys in `~/.aws/claude/credentials` as plain text. Each process outside a sandbox that hides `~/.aws` can read them and use them until they expire.
 - If the owner shell gets `SIGKILL`, the directory stays.
 - Keys from a login profile can have as little as 5 minutes left when `aws-exec` gets them, because the AWS CLI refreshes them only in their last 5 minutes. For a Terraform apply, run `aws-exec terraform plan -out=tfplan`, then `aws-exec terraform apply tfplan`, so that no prompt waits for you while the keys run out.
 - A tool that names a profile in its own configuration, such as `profile` in a Terraform provider block, reads that profile and not the exported keys.
