@@ -239,10 +239,20 @@ region = region-broken
 
 [profile no-source]
 role_arn = role-z
+
+[profile staging-x]
+role_arn = role-staging
+source_profile = login-x
+
+[profile claude-chained]
+role_arn = role-chained
+source_profile = staging-x
+region = region-chained
 EOF
   cat > $ro_home/bin/aws <<'EOF'
 #!/bin/sh
-printf '%s\n' "aws $*" >> "$HOME/calls"
+calls=${0%/bin/aws}/calls
+printf '%s\n' "aws $*" >> "$calls"
 config=${AWS_CONFIG_FILE:-$HOME/.aws/config}
 # $1 = file, $2 = section, $3 = key
 ini() { awk -v s="[$2]" -v k="$3" '/^\[/ { on = $0 == s } on && $1 == k { print $3; found = 1 } END { exit !found }' "$1"; }
@@ -260,9 +270,19 @@ case "$1 $2" in
     [ ! -e "$HOME/on-login" ] || . "$HOME/on-login" ;;
   "sts assume-role")
     [ -e "$AWS_LOGIN_CACHE_DIRECTORY/session" ] || exit 255
-    while [ "$1" != --role-arn ]; do shift; done
-    [ "$2" != role-broken ] || exit 254
-    id=$2-$(grep -c '^aws login' "$HOME/calls")
+    while [ $# -gt 0 ]; do
+      case "$1" in --profile) profile=$2 ;; --role-arn) role=$2 ;; esac
+      shift
+    done
+    grep -qxF "[profile $profile]" "$config" || exit 255
+    # The AWS CLI caches the keys of a role that it assumes for a profile.
+    if ini "$config" "profile $profile" role_arn > /dev/null; then
+      mkdir -p "$HOME/.aws/cli/cache"
+      echo admin > "$HOME/.aws/cli/cache/$profile.json"
+      echo "cache $profile" >> "$calls"
+    fi
+    [ "$role" != role-broken ] || exit 254
+    id=$role-$(grep -c '^aws login' "$calls")
     printf 'key-%s\tsecret-%s\ttoken-%s\n' "$id" "$id" "$id" ;;
 esac
 EOF
@@ -344,6 +364,14 @@ expect 'a second -r run writes new keys' '[[ $(<$ro_home/.aws/claude/credentials
 
 terminal 'AWS_LOGIN_READONLY_PROFILES="claude-x claude-x"; aws-login -r'
 expect '-r writes one section for a profile that the list names twice' '[[ $(grep "^\[" $ro_home/.aws/claude/credentials) == "[claude-x]" ]]'
+
+# claude-chained has a role profile between it and the login profile.
+new_ro_home
+terminal 'AWS_LOGIN_READONLY_PROFILES=claude-chained; aws-login -r'
+expect '-r signs in with the end of the source_profile chain' '[[ $? == 0 && $(grep "^aws login" $ro_home/calls) == "aws login --profile login-x" && $(<$ro_home/.aws/claude/credentials) == "[claude-chained]"*key-role-chained-1* ]]'
+terminal 'AWS_LOGIN_READONLY_PROFILES="claude-chained claude-broken"; aws-login -r'
+expect 'the keys of a role in the middle of the chain are gone after success and after a failure' '[[ $? != 0 && $(grep "^cache" $ro_home/calls) == "cache staging-x
+cache staging-x" && -z $(find $ro_home/.aws -name staging-x.json) ]]'
 
 # A failed run after a good one. $1 = the list, $2 = the on-login script. Prints: failed|kept files|admin sessions.
 ro_failure() {

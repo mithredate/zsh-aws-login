@@ -84,8 +84,10 @@ _aws_login_write_readonly_keys() {
   # A subshell that Ctrl-C ends runs no EXIT trap.
   trap 'exit 130' INT
   _aws_login_leave_readonly
-  local session_dir=$_aws_login_readonly_session profile
+  local session_dir=$_aws_login_readonly_session login_profile profile home
   export AWS_LOGIN_CACHE_DIRECTORY=$session_dir
+  export AWS_CONFIG_FILE=${AWS_CONFIG_FILE:-$HOME/.aws/config}
+  export AWS_SHARED_CREDENTIALS_FILE=${AWS_SHARED_CREDENTIALS_FILE:-$HOME/.aws/credentials}
   local -A role_arn source_profile
   for profile; do
     if [[ "$profile" == default ]]; then
@@ -99,13 +101,18 @@ _aws_login_write_readonly_keys() {
       return 1
     fi
   done
-  aws login --profile "$(_aws_login_chain_end "$source_profile[$1]")" || return
+  login_profile=$(_aws_login_chain_end "$source_profile[$1]")
+  aws login --profile "$login_profile" || return
   local duration region response credentials config
   local -a keys
   for profile; do
     duration=$(aws configure get duration_seconds --profile "$profile")
     region=$(aws configure get region --profile "$profile")
-    response=$(aws sts assume-role --profile "$source_profile[$profile]" --role-arn "$role_arn[$profile]" \
+    # The AWS CLI caches the keys of a role in the middle of the chain under HOME. Here they end with the session dir.
+    # Other calls keep the real HOME, because a version manager can need it to find aws.
+    home=$HOME
+    [[ "$source_profile[$profile]" == "$login_profile" ]] || home=$session_dir
+    response=$(HOME=$home aws sts assume-role --profile "$source_profile[$profile]" --role-arn "$role_arn[$profile]" \
       --role-session-name aws-login ${duration:+--duration-seconds} $duration --output text \
       --query '[Credentials.AccessKeyId,Credentials.SecretAccessKey,Credentials.SessionToken]') || return
     keys=(${(ps:\t:)response})
