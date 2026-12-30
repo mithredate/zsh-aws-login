@@ -57,7 +57,7 @@ A second `aws-login` in the same terminal, or in a child shell, uses the same di
 
 An `aws-login` session belongs to one terminal, and it is often an admin session. Claude Code can read AWS through an MCP server that runs outside that terminal. `aws-login -r` gives it keys of read-only roles after one browser sign-in, and never the admin session.
 
-1. Add one profile for each read-only role to `~/.aws/config`. Each one needs `role_arn`, `source_profile`, and `region`. `duration_seconds` is optional. Without it, the keys last as long as the STS default, which is one hour.
+1. Add one profile for each read-only role to `~/.aws/config`. Each one needs `role_arn`, `source_profile`, and `region`, and a name other than `default`. `-r` ignores `external_id` and `mfa_serial`, so a role that requires one of them does not work.
 
    ```ini
    [profile claude-x]
@@ -67,17 +67,20 @@ An `aws-login` session belongs to one terminal, and it is often an admin session
    duration_seconds = 43200
    ```
 
-2. Name the profiles in `~/.zshrc`, separated by spaces. The browser sign-in uses the login profile of the first one, so it must be able to assume every role in the list.
+   `duration_seconds` is optional. Without it, the keys last for one hour, which is the STS default. STS refuses a longer time than the maximum session duration of the role, and that maximum is also one hour until you raise it. If a role asks for the keys, STS refuses more than one hour in any case. That is so when you sign in to AWS through a role, or when `source_profile` is itself a role profile.
+
+2. Name the profiles in `~/.zshrc`, separated by spaces. `-r` signs in once, with the login profile at the end of the `source_profile` chain of the first one. The chains of the other profiles must end at the same login profile, and each role must allow its `source_profile` to assume it. `-r` finds a mistake here only after the sign-in, and then no profile gets new keys.
 
    ```sh
    AWS_LOGIN_READONLY_PROFILES="claude-x claude-y"
    ```
 
-3. Point the MCP server at the two files that `aws-login -r` writes:
+3. Point the MCP server at the two files that `aws-login -r` writes, and at one of the profiles. The files have no `default` profile, so a server without a profile name finds no keys.
 
    ```sh
    AWS_CONFIG_FILE=~/.aws/claude/config
    AWS_SHARED_CREDENTIALS_FILE=~/.aws/claude/credentials
+   AWS_PROFILE=claude-x
    ```
 
    If the configuration of the MCP server does not expand `~`, write the full paths.
@@ -92,7 +95,7 @@ aws-login                               # Leave the read-only profile and sign i
 
 `~/.aws/claude/credentials` holds the keys of each read-only profile, and `~/.aws/claude/config` holds its region. Each run asks STS for new keys and replaces both files. If the sign-in or one role fails, both files and the terminal stay as they were.
 
-After `aws-login -r`, the terminal uses the two files and holds no admin session. The plugin deletes the session of `-r`, and also an earlier `aws-login` session of the same shell. The files have no `default` profile, so `aws-exec` needs `-p` there.
+After `aws-login -r`, the terminal uses the two files and holds no admin session. The plugin deletes the session of `-r`, and also an earlier `aws-login` session of the same shell. If it cannot delete one of them, `-r` fails and the terminal stays as it was, but both files hold the new keys. The files have no `default` profile, so `aws-exec` needs `-p` there.
 
 Both files stay when the terminal closes, so Claude keeps its access until the keys expire. To end the access early, delete the credentials file:
 
