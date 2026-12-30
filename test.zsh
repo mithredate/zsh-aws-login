@@ -289,10 +289,10 @@ terminal() {
   HOME=$ro_home PATH=$ro_home/bin:$PATH zsh -f -c "unset $terminal_env; source $ro_home/terminal.zsh; $1"
 }
 
-# $1 = AWS_LOGIN_READONLY_PROFILES, $2 = arguments after -r. Prints: status|stdout|stderr|sign-ins.
+# $1 = AWS_LOGIN_READONLY_PROFILES, $2 = arguments after -r, $3 = more setup. Prints: status|stdout|stderr|sign-ins.
 ro_refusal() {
   new_ro_home
-  terminal "AWS_LOGIN_READONLY_PROFILES='$1'; aws-login -r $2" > $ro_home/stdout 2> $ro_home/stderr
+  terminal "$3; AWS_LOGIN_READONLY_PROFILES='$1'; aws-login -r $2" > $ro_home/stdout 2> $ro_home/stderr
   print -r -- "$?|$(<$ro_home/stdout)|$(<$ro_home/stderr)|$(grep -c '^aws login' $ro_home/calls)"
   rm -rf $ro_home
 }
@@ -302,6 +302,8 @@ expect '-r with a profile argument prints a usage line and opens no browser' '[[
 expect '-r names a profile that does not exist and opens no browser' '[[ $(ro_refusal "claude-x nope" "") == "1||"*nope*"|0" ]]'
 expect '-r names a login profile in the list and opens no browser' '[[ $(ro_refusal "claude-x login-x" "") == "1||"*login-x*"|0" ]]'
 expect '-r names a profile without a source_profile and opens no browser' '[[ $(ro_refusal "claude-x no-source" "") == "1||"*no-source*"|0" ]]'
+# aws-exec without -p would run with the keys of a read-only profile default.
+expect '-r names a role profile default and opens no browser' '[[ $(ro_refusal default "" "print -l \"[default]\" \"role_arn = role-x\" \"source_profile = login-x\" > \$HOME/.aws/config") == "1||"*default*"|0" ]]'
 
 # $1 = number of the sign-in that the keys come from.
 credentials_of_run() {

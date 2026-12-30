@@ -88,6 +88,10 @@ _aws_login_write_readonly_keys() {
   export AWS_LOGIN_CACHE_DIRECTORY=$session_dir
   local -A role_arn source_profile
   for profile; do
+    if [[ "$profile" == default ]]; then
+      print -u2 "aws-login: the read-only profile default needs another name, because aws-exec without -p would use its keys"
+      return 1
+    fi
     role_arn[$profile]=$(aws configure get role_arn --profile "$profile")
     source_profile[$profile]=$(aws configure get source_profile --profile "$profile")
     if [[ -z "$role_arn[$profile]" || -z "$source_profile[$profile]" ]]; then
