@@ -24,7 +24,7 @@ aws-login() {
   if [[ -z "$AWS_LOGIN_CACHE_DIRECTORY" ]]; then
     local cache_dir
     cache_dir="$(mktemp -d "$HOME/.aws/aws-login.XXXXXX")" || return
-    export AWS_LOGIN_CACHE_DIRECTORY="$cache_dir" AWS_LOGIN_CACHE_OWNER_PID=$sysparams[pid]
+    export AWS_LOGIN_CACHE_DIRECTORY="$cache_dir" AWS_LOGIN_CACHE_OWNER_PID=${sysparams[pid]}
   fi
   aws login --profile "$login_profile" || return
   asp "$profile"
@@ -173,7 +173,7 @@ _aws_exec() { _arguments '-p[profile]:profile:{_aws_profiles; compadd -a reply}'
 # Child shells inherit the variables. Only the shell that made the dir may delete it.
 # In a forked subshell, $$ is the pid of its parent.
 _aws_login_delete_cache() {
-  [[ "${AWS_LOGIN_CACHE_OWNER_PID:-}" != "$sysparams[pid]" ]] || rm -rf "$AWS_LOGIN_CACHE_DIRECTORY"
+  [[ "${AWS_LOGIN_CACHE_OWNER_PID:-}" != "${sysparams[pid]}" ]] || rm -rf "$AWS_LOGIN_CACHE_DIRECTORY"
 }
 add-zsh-hook zshexit _aws_login_delete_cache
 

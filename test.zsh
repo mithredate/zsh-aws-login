@@ -447,7 +447,14 @@ for option in err_return err_exit no_unset ksh_arrays; do
   terminal_dump "setopt $option; aws-login -r" 2> $ro_home/stderr
   expect "-r works with $option" '[[ $(<$ro_home/dump) == $(readonly_dump) && $(<$ro_home/.aws/claude/credentials) == $(credentials_of_run 1) && -z $(<$ro_home/stderr) ]]'
 done
-expect '-r with an unset list prints the usage line with no_unset' '[[ $(ro_refusal "'"'; unset AWS_LOGIN_READONLY_PROFILES; : '"'" "" "setopt no_unset") == "1||usage: aws-login -r"*"|0" ]]'
+# Without braces, a subscript is plain text with ksh_arrays, so the owner of a session would differ between the options.
+new_ro_home
+terminal_dump "setopt ksh_arrays; aws-login login-x; aws-login -r; print -l $ro_home/.aws/aws-login.*(N) > $ro_home/dirs-after-r"
+expect 'an earlier admin session that this shell made with ksh_arrays is gone after -r' '[[ $(<$ro_home/dump) == $(readonly_dump) && -z $(<$ro_home/dirs-after-r) ]]'
+new_ro_home
+terminal 'aws-login login-x; setopt ksh_arrays'
+expect 'the owner shell deletes the cache dir when it exits with ksh_arrays' '[[ $(grep -c "^aws login" $ro_home/calls) == 1 && -z $(admin_dirs) ]]'
+expect '-r with an unset list prints the usage line with no_unset''[[ $(ro_refusal "'"'; unset AWS_LOGIN_READONLY_PROFILES; : '"'" "" "setopt no_unset") == "1||usage: aws-login -r"*"|0" ]]'
 new_ro_home
 terminal 'aws-login login-x; setopt no_unset; aws-login; aws-login default' 2> $ro_home/stderr
 expect 'aws-login without -r works with no_unset in a terminal with a session' '[[ $(grep "^aws login" $ro_home/calls) == "aws login --profile login-x
