@@ -204,7 +204,9 @@ expect 'aws-exec runs an alias for the command' '[[ $(zsh -f -c "aws() { print -
 
 # aws-login -r writes keys of the read-only profiles to files. Each run uses the fake home $ro_home.
 # There, aws is a script on PATH, so that it is a real process with arguments and an environment.
-# $ro_home/calls gets one line for each aws and asp call.
+# $ro_home/calls gets one line for each aws and asp call. The fake sign-in puts an admin session into the cache dir,
+# then runs $ro_home/on-login. The keys of role-x after the first sign-in are key-role-x-1, secret-role-x-1, and token-role-x-1.
+# AssumeRole fails without the admin session, and for role-broken.
 terminal_env="$aws_env AWS_PROFILE_REGION AWS_CONFIG_FILE AWS_SHARED_CREDENTIALS_FILE AWS_LOGIN_CACHE_DIRECTORY AWS_LOGIN_CACHE_OWNER_PID"
 ro_homes=()
 new_ro_home() {
@@ -230,6 +232,11 @@ role_arn = role-y
 source_profile = login-x
 region = region-y
 
+[profile claude-broken]
+role_arn = role-broken
+source_profile = login-x
+region = region-broken
+
 [profile no-source]
 role_arn = role-z
 EOF
@@ -244,6 +251,15 @@ case "$1 $2" in
   "configure get")
     section="profile $5"; [ "$5" = default ] && section=default
     ini "$config" "$section" "$3" ;;
+  "login --profile")
+    echo admin > "$AWS_LOGIN_CACHE_DIRECTORY/session" || exit
+    [ ! -e "$HOME/on-login" ] || . "$HOME/on-login" ;;
+  "sts assume-role")
+    [ -e "$AWS_LOGIN_CACHE_DIRECTORY/session" ] || exit 255
+    while [ "$1" != --role-arn ]; do shift; done
+    [ "$2" != role-broken ] || exit 254
+    id=$2-$(grep -c '^aws login' "$HOME/calls")
+    printf 'key-%s\tsecret-%s\ttoken-%s\n' "$id" "$id" "$id" ;;
 esac
 EOF
   chmod +x $ro_home/bin/aws
@@ -277,6 +293,59 @@ expect '-r with a profile argument prints a usage line and opens no browser' '[[
 expect '-r names a profile that does not exist and opens no browser' '[[ $(ro_refusal "claude-x nope" "") == "1||"*nope*"|0" ]]'
 expect '-r names a login profile in the list and opens no browser' '[[ $(ro_refusal "claude-x login-x" "") == "1||"*login-x*"|0" ]]'
 expect '-r names a profile without a source_profile and opens no browser' '[[ $(ro_refusal "claude-x no-source" "") == "1||"*no-source*"|0" ]]'
+
+# $1 = number of the sign-in that the keys come from.
+credentials_of_run() {
+  print -r -- "[claude-x]
+aws_access_key_id = key-role-x-$1
+aws_secret_access_key = secret-role-x-$1
+aws_session_token = token-role-x-$1
+[claude-y]
+aws_access_key_id = key-role-y-$1
+aws_secret_access_key = secret-role-y-$1
+aws_session_token = token-role-y-$1"
+}
+config_of_run='[profile claude-x]
+region = region-x
+[profile claude-y]
+region = region-y'
+admin_dirs() { print -l $ro_home/.aws/aws-login.*(N) }
+
+new_ro_home
+mkdir -m 755 $ro_home/.aws/claude
+print old > $ro_home/.aws/claude/credentials
+print old > $ro_home/.aws/claude/config
+# A reader that opened the old file still sees the old content only if the run replaced the file as a whole.
+ln $ro_home/.aws/claude/credentials $ro_home/old-credentials
+ln $ro_home/.aws/claude/config $ro_home/old-config
+terminal 'umask 022; aws-login -r'
+expect '-r returns 0 on success' '[[ $? == 0 ]]'
+expect '-r signs in once, with the login profile of the first read-only profile' '[[ $(grep "^aws login" $ro_home/calls) == "aws login --profile login-x" ]]'
+expect '-r replaces the credentials file with the keys of each read-only profile' '[[ $(<$ro_home/.aws/claude/credentials) == $(credentials_of_run 1) ]]'
+expect '-r replaces the config file with the region of each read-only profile' '[[ $(<$ro_home/.aws/claude/config) == $config_of_run ]]'
+expect '-r asks for the duration_seconds of the profile' '[[ $(grep "role-arn role-x" $ro_home/calls) == *"--duration-seconds 43200"* ]]'
+expect '-r asks for no duration when the profile has none' '[[ $(grep "role-arn role-y" $ro_home/calls) == *role-y* && $(grep "role-arn role-y" $ro_home/calls) != *duration* ]]'
+expect '-r sets mode 700 on the directory and mode 600 on both files' '[[ $(cd $ro_home/.aws && ls -ld claude claude/* | cut -c1-10 | tr "\n" " ") == "drwx------ -rw------- -rw------- " ]]'
+expect 'a reader of the old files sees no change' '[[ $(<$ro_home/old-credentials)$(<$ro_home/old-config) == oldold ]]'
+expect 'the admin session of -r is gone after success' '[[ -z $(admin_dirs) ]]'
+terminal 'aws-login -r'
+expect 'a second -r run writes new keys' '[[ $(<$ro_home/.aws/claude/credentials) == $(credentials_of_run 2) ]]'
+
+terminal 'AWS_LOGIN_READONLY_PROFILES="claude-x claude-x"; aws-login -r'
+expect '-r writes one section for a profile that the list names twice' '[[ $(grep "^\[" $ro_home/.aws/claude/credentials) == "[claude-x]" ]]'
+
+# A failed run after a good one. $1 = the list, $2 = the on-login script. Prints: failed|kept files|admin sessions.
+ro_failure() {
+  new_ro_home
+  terminal 'aws-login -r'
+  print -r -- "$2" > $ro_home/on-login
+  terminal "AWS_LOGIN_READONLY_PROFILES='$1'; aws-login -r" && print -n worked || print -n failed
+  [[ $(<$ro_home/.aws/claude/credentials) == $(credentials_of_run 1) && $(<$ro_home/.aws/claude/config) == $config_of_run ]] && print -n "|kept"
+  print "|$(admin_dirs)"
+  rm -rf $ro_home
+}
+expect 'a failed sign-in keeps both files and leaves no admin session' '[[ $(ro_failure "claude-x claude-y" "exit 1") == "failed|kept|" ]]'
+expect 'one failed AssumeRole keeps both files and leaves no admin session' '[[ $(ro_failure "claude-x claude-broken" "") == "failed|kept|" ]]'
 
 rm -rf $home $no_aws_home $hup_home $ro_homes
 exit $failed

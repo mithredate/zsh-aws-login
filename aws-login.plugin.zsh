@@ -17,13 +17,7 @@ aws-login() {
       return 1
     fi
   fi
-  # The hop limit stops a source_profile cycle.
-  local login_profile=$profile next i
-  for i in {1..5}; do
-    next=$(aws configure get source_profile --profile "$login_profile") || break
-    [[ -n "$next" ]] || break
-    login_profile=$next
-  done
+  local login_profile=$(_aws_login_chain_end "$profile")
   if [[ -z "$AWS_LOGIN_CACHE_DIRECTORY" ]]; then
     local cache_dir
     cache_dir="$(mktemp -d "$HOME/.aws/aws-login.XXXXXX")" || return
@@ -34,6 +28,18 @@ aws-login() {
 }
 compctl -K _aws_profiles aws-login
 
+# Prints the end of the source_profile chain of a profile.
+_aws_login_chain_end() {
+  # The hop limit stops a source_profile cycle.
+  local login_profile=$1 next i
+  for i in {1..5}; do
+    next=$(aws configure get source_profile --profile "$login_profile") || break
+    [[ -n "$next" ]] || break
+    login_profile=$next
+  done
+  print -r -- "$login_profile"
+}
+
 # Gives Claude keys of the read-only profiles that AWS_LOGIN_READONLY_PROFILES names.
 _aws_login_readonly() {
   local -a profiles=(${(u)=AWS_LOGIN_READONLY_PROFILES})
@@ -41,9 +47,22 @@ _aws_login_readonly() {
     print -u2 "usage: aws-login -r  (AWS_LOGIN_READONLY_PROFILES names the read-only profiles)"
     return 1
   fi
-  local profile
+  local session_dir
+  session_dir=$(mktemp -d "$HOME/.aws/aws-login.XXXXXX") || return
+  {
+    (_aws_login_write_readonly_keys "$session_dir" $profiles) || return
+  } always {
+    rm -rf "$session_dir"
+  }
+}
+
+# Runs in a subshell, so the admin session and the keys never reach the terminal. $1 = session dir, the rest = profiles.
+_aws_login_write_readonly_keys() {
+  local session_dir=$1 profile
+  shift
+  export AWS_LOGIN_CACHE_DIRECTORY=$session_dir
   local -A role_arn source_profile
-  for profile in $profiles; do
+  for profile; do
     role_arn[$profile]=$(aws configure get role_arn --profile "$profile")
     source_profile[$profile]=$(aws configure get source_profile --profile "$profile")
     if [[ -z "$role_arn[$profile]" || -z "$source_profile[$profile]" ]]; then
@@ -51,6 +70,32 @@ _aws_login_readonly() {
       return 1
     fi
   done
+  aws login --profile "$(_aws_login_chain_end "$source_profile[$1]")" || return
+  local duration region response credentials config
+  local -a keys
+  for profile; do
+    duration=$(aws configure get duration_seconds --profile "$profile")
+    region=$(aws configure get region --profile "$profile")
+    response=$(aws sts assume-role --profile "$source_profile[$profile]" --role-arn "$role_arn[$profile]" \
+      --role-session-name aws-login ${duration:+--duration-seconds} $duration --output text \
+      --query '[Credentials.AccessKeyId,Credentials.SecretAccessKey,Credentials.SessionToken]') || return
+    keys=(${(ps:\t:)response})
+    credentials+="[$profile]
+aws_access_key_id = $keys[1]
+aws_secret_access_key = $keys[2]
+aws_session_token = $keys[3]
+"
+    config+="[profile $profile]
+region = $region
+"
+  done
+  # The new files start in the session dir, so a failure deletes them, and the move replaces each old file at once.
+  umask 077
+  print -rn -- "$credentials" > "$session_dir/credentials" || return
+  print -rn -- "$config" > "$session_dir/config" || return
+  local claude_dir=$HOME/.aws/claude
+  mkdir -p "$claude_dir" && chmod 700 "$claude_dir" || return
+  mv -f "$session_dir/config" "$claude_dir/config" && mv -f "$session_dir/credentials" "$claude_dir/credentials"
 }
 
 # Runs one command with keys exported from a profile, for tools whose AWS SDK cannot read a login session.
