@@ -8,6 +8,7 @@ aws-login() {
     _aws_login_readonly "${@:2}"
     return
   fi
+  _aws_login_leave_readonly
   local profile=${1:-$AWS_PROFILE}
   if [[ -z "$profile" ]]; then
     if aws configure list-profiles | grep -qx default; then
@@ -67,6 +68,7 @@ _aws_login_readonly() {
 _aws_login_leave_readonly() {
   [[ "$AWS_CONFIG_FILE" == "$HOME/.aws/claude/config" ]] || return 0
   unset AWS_CONFIG_FILE AWS_SHARED_CREDENTIALS_FILE
+  unset AWS_PROFILE AWS_DEFAULT_PROFILE AWS_EB_PROFILE AWS_PROFILE_REGION
 }
 
 # Runs in a subshell, so the admin session and the keys never reach the terminal. $1 = session dir, the rest = profiles.

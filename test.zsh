@@ -251,6 +251,10 @@ case "$1 $2" in
   "configure get")
     section="profile $5"; [ "$5" = default ] && section=default
     ini "$config" "$section" "$3" ;;
+  "configure export-credentials")
+    credentials=${AWS_SHARED_CREDENTIALS_FILE:-$HOME/.aws/credentials}
+    key=$(ini "$credentials" "$4" aws_access_key_id) || exit 253
+    echo "export AWS_ACCESS_KEY_ID=$key" ;;
   "login --profile")
     echo admin > "$AWS_LOGIN_CACHE_DIRECTORY/session" || exit
     [ ! -e "$HOME/on-login" ] || . "$HOME/on-login" ;;
@@ -267,7 +271,7 @@ EOF
 AWS_LOGIN_READONLY_PROFILES="claude-x claude-y"
 asp() {
   print -r -- "asp \$1 \$AWS_CONFIG_FILE \$AWS_SHARED_CREDENTIALS_FILE" >> $ro_home/calls
-  grep -qxF "[profile \$1]" \${AWS_CONFIG_FILE:-$ro_home/.aws/config} || return
+  grep -qxF -e "[profile \$1]" -e "[\$1]" \${AWS_CONFIG_FILE:-$ro_home/.aws/config} || return
   export AWS_PROFILE=\$1 AWS_DEFAULT_PROFILE=\$1 AWS_EB_PROFILE=\$1 AWS_PROFILE_REGION=from-asp
 }
 source $plugin
@@ -388,6 +392,30 @@ expect 'an admin session of a parent shell stays, and the child shell leaves it'
 new_ro_home
 terminal_dump "aws-login -r; aws-login -r"
 expect '-r works again in the same terminal' '[[ $(<$ro_home/dump) == $(readonly_dump) && $(<$ro_home/.aws/claude/credentials) == $(credentials_of_run 2) ]]'
+
+# $1 = commands before aws-login, $2 = its arguments. Prints the last sign-in, the last asp call, and the variables,
+# without the parts that differ in each terminal.
+login_after() {
+  new_ro_home
+  terminal_dump "$1; aws-login $2"
+  grep '^aws login' $ro_home/calls | tail -1
+  grep '^asp' $ro_home/calls | tail -1
+  sed -e "s|$ro_home||" -e 's/\(aws-login\.\).*/\1/' -e 's/\(OWNER_PID=\)[0-9]*$/\1/' $ro_home/dump
+  rm -rf $ro_home
+}
+expect 'a bare aws-login after -r signs in with default' '[[ $(login_after "aws-login -r" "") == "aws login --profile default
+asp default "* ]]'
+expect 'a bare aws-login after -r does the same as in a new terminal' '[[ $(login_after "aws-login -r" "") == $(login_after : "") ]]'
+expect 'aws-login with a profile after -r does the same as in a new terminal' '[[ $(login_after "aws-login -r" login-x) == $(login_after : login-x) ]]'
+expect 'aws-login keeps the config file that the user set' '[[ $(login_after "export AWS_CONFIG_FILE=\$HOME/.aws/config" login-x) == *"AWS_CONFIG_FILE=/.aws/config"* ]]'
+expect 'a failed sign-in after -r leaves the read-only profile' '[[ $(login_after "aws-login -r; echo exit 1 > \$HOME/on-login" login-x) == *"AWS_PROFILE=<unset>"*"AWS_PROFILE_REGION=<unset>"* ]]'
+
+new_ro_home
+terminal "aws-login -r
+  aws-exec touch $ro_home/exec-ran; print \$? > $ro_home/exec-status
+  aws-exec -p claude-x env > $ro_home/exec-env" 2>/dev/null
+expect 'aws-exec without -p fails after -r' '[[ $(<$ro_home/exec-status) != 0 && ! -e $ro_home/exec-ran ]]'
+expect 'aws-exec -p runs the command with the read-only keys after -r' '[[ $(grep "^AWS_ACCESS_KEY_ID=" $ro_home/exec-env) == AWS_ACCESS_KEY_ID=key-role-x-1 ]]'
 
 # $1 = the list, $2 = the on-login script. The terminal has an earlier admin session and exported keys.
 ro_failure_env() {
