@@ -431,5 +431,43 @@ ro_failure_env() {
 expect 'a failed sign-in does not change the terminal' '[[ $(ro_failure_env "claude-x claude-y" "exit 1") == "session kept|same env" ]]'
 expect 'one failed AssumeRole does not change the terminal' '[[ $(ro_failure_env "claude-x claude-broken" "") == "session kept|same env" ]]'
 
+# Runs the lines from stdin in an interactive shell of $ro_home. Returns when the shell and all its children ended.
+interactive() {
+  { print -r -- "unset $terminal_env; source $ro_home/terminal.zsh; print \$\$ > $ro_home/pid"; cat } |
+    HOME=$ro_home PATH=$ro_home/bin:$PATH zsh -f -i 2>&1 | cat > /dev/null
+}
+
+# Ctrl-C reaches the sign-in and the subshell around it, not the interactive shell. The shell drops the input that it
+# has read, so the next line comes later.
+new_ro_home
+cat > $ro_home/on-login <<'EOF'
+touch "$HOME/interrupted"
+kill -INT $PPID $$
+EOF
+{
+  print -r -- "{ $dump_env } > $ro_home/before; aws-login -r"
+  until [[ -e $ro_home/interrupted ]]; do sleep 0.1; done
+  sleep 1
+  print -r -- "{ $dump_env } > $ro_home/after; print -l $ro_home/.aws/aws-login.*(N) > $ro_home/dirs-after-ctrl-c"
+} | interactive
+expect 'the admin session of -r is gone after Ctrl-C' '[[ -e $ro_home/dirs-after-ctrl-c && -z $(<$ro_home/dirs-after-ctrl-c) ]]'
+expect 'Ctrl-C does not change the terminal and writes no keys' '[[ -s $ro_home/after && $(<$ro_home/after) == $(<$ro_home/before) && ! -e $ro_home/.aws/claude/credentials ]]'
+
+# The window closes while the sign-in is open, and the sign-in ends after the shell. A sign-in makes a missing cache dir.
+new_ro_home
+print -r -- "aws-login login-x
+print 'kill -HUP \$(cat \$HOME/pid); sleep 1; ls -d \$HOME/.aws/aws-login.* > \$HOME/dirs-after-hup
+  mkdir -p \$AWS_LOGIN_CACHE_DIRECTORY; echo admin > \$AWS_LOGIN_CACHE_DIRECTORY/session' > $ro_home/on-login
+aws-login -r
+touch $ro_home/alive" | interactive
+expect 'SIGHUP during the sign-in deletes each admin session of the shell' '[[ ! -e $ro_home/alive && -e $ro_home/dirs-after-hup && -z $(<$ro_home/dirs-after-hup) ]]'
+expect 'a sign-in that ends after the shell leaves no admin session' '[[ $(grep -c "^aws login" $ro_home/calls) == 2 && -z $(admin_dirs) ]]'
+
+new_ro_home
+print -r -- "aws-login -r
+kill -HUP \$\$
+touch $ro_home/alive" | interactive
+expect 'both files stay on SIGHUP' '[[ ! -e $ro_home/alive && $(<$ro_home/.aws/claude/credentials) == $(credentials_of_run 1) && $(<$ro_home/.aws/claude/config) == $config_of_run ]]'
+
 rm -rf $home $no_aws_home $hup_home $ro_homes
 exit $failed

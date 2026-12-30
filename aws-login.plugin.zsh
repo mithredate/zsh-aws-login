@@ -48,12 +48,13 @@ _aws_login_readonly() {
     print -u2 "usage: aws-login -r  (AWS_LOGIN_READONLY_PROFILES names the read-only profiles)"
     return 1
   fi
-  local session_dir
-  session_dir=$(mktemp -d "$HOME/.aws/aws-login.XXXXXX") || return
+  # Global, because the exit hook reads it when the shell ends during the sign-in.
+  typeset -g _aws_login_readonly_session
+  _aws_login_readonly_session=$(mktemp -d "$HOME/.aws/aws-login.XXXXXX") || return
   {
-    (_aws_login_write_readonly_keys "$session_dir" $profiles) || return
+    (_aws_login_write_readonly_keys $profiles) || return
   } always {
-    rm -rf "$session_dir"
+    _aws_login_delete_readonly_session
   }
   _aws_login_delete_cache
   unset AWS_LOGIN_CACHE_DIRECTORY AWS_LOGIN_CACHE_OWNER_PID
@@ -71,11 +72,12 @@ _aws_login_leave_readonly() {
   unset AWS_PROFILE AWS_DEFAULT_PROFILE AWS_EB_PROFILE AWS_PROFILE_REGION
 }
 
-# Runs in a subshell, so the admin session and the keys never reach the terminal. $1 = session dir, the rest = profiles.
+# Runs in a subshell, so the admin session and the keys never reach the terminal.
 _aws_login_write_readonly_keys() {
-  local session_dir=$1 profile
-  shift
+  # A sign-in that outlives the shell makes the deleted directory again.
+  trap _aws_login_delete_readonly_session EXIT
   _aws_login_leave_readonly
+  local session_dir=$_aws_login_readonly_session profile
   export AWS_LOGIN_CACHE_DIRECTORY=$session_dir
   local -A role_arn source_profile
   for profile; do
@@ -150,3 +152,8 @@ _aws_login_delete_cache() {
   [[ "$AWS_LOGIN_CACHE_OWNER_PID" == "$$" ]] && rm -rf "$AWS_LOGIN_CACHE_DIRECTORY"
 }
 add-zsh-hook zshexit _aws_login_delete_cache
+
+_aws_login_delete_readonly_session() {
+  [[ -n "$_aws_login_readonly_session" ]] && rm -rf "$_aws_login_readonly_session"
+}
+add-zsh-hook zshexit _aws_login_delete_readonly_session
