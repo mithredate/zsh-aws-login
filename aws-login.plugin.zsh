@@ -54,12 +54,26 @@ _aws_login_readonly() {
   } always {
     rm -rf "$session_dir"
   }
+  _aws_login_delete_cache
+  unset AWS_LOGIN_CACHE_DIRECTORY AWS_LOGIN_CACHE_OWNER_PID
+  # Exported keys take priority over a profile.
+  unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_SECURITY_TOKEN AWS_CREDENTIAL_EXPIRATION
+  # asp reads the profile list from these files.
+  export AWS_CONFIG_FILE=$HOME/.aws/claude/config AWS_SHARED_CREDENTIALS_FILE=$HOME/.aws/claude/credentials
+  asp "$profiles[1]"
+}
+
+# Takes a terminal where aws-login -r ran back to the admin config file.
+_aws_login_leave_readonly() {
+  [[ "$AWS_CONFIG_FILE" == "$HOME/.aws/claude/config" ]] || return 0
+  unset AWS_CONFIG_FILE AWS_SHARED_CREDENTIALS_FILE
 }
 
 # Runs in a subshell, so the admin session and the keys never reach the terminal. $1 = session dir, the rest = profiles.
 _aws_login_write_readonly_keys() {
   local session_dir=$1 profile
   shift
+  _aws_login_leave_readonly
   export AWS_LOGIN_CACHE_DIRECTORY=$session_dir
   local -A role_arn source_profile
   for profile; do

@@ -264,10 +264,9 @@ esac
 EOF
   chmod +x $ro_home/bin/aws
   cat > $ro_home/terminal.zsh <<EOF
-unset $terminal_env
 AWS_LOGIN_READONLY_PROFILES="claude-x claude-y"
 asp() {
-  print -r -- "asp \$1" >> $ro_home/calls
+  print -r -- "asp \$1 \$AWS_CONFIG_FILE \$AWS_SHARED_CREDENTIALS_FILE" >> $ro_home/calls
   grep -qxF "[profile \$1]" \${AWS_CONFIG_FILE:-$ro_home/.aws/config} || return
   export AWS_PROFILE=\$1 AWS_DEFAULT_PROFILE=\$1 AWS_EB_PROFILE=\$1 AWS_PROFILE_REGION=from-asp
 }
@@ -277,7 +276,7 @@ EOF
 
 # Runs the commands $1 in a new terminal of $ro_home.
 terminal() {
-  HOME=$ro_home PATH=$ro_home/bin:$PATH zsh -f -c "source $ro_home/terminal.zsh; $1"
+  HOME=$ro_home PATH=$ro_home/bin:$PATH zsh -f -c "unset $terminal_env; source $ro_home/terminal.zsh; $1"
 }
 
 # $1 = AWS_LOGIN_READONLY_PROFILES, $2 = arguments after -r. Prints: status|stdout|stderr|sign-ins.
@@ -346,6 +345,63 @@ ro_failure() {
 }
 expect 'a failed sign-in keeps both files and leaves no admin session' '[[ $(ro_failure "claude-x claude-y" "exit 1") == "failed|kept|" ]]'
 expect 'one failed AssumeRole keeps both files and leaves no admin session' '[[ $(ro_failure "claude-x claude-broken" "") == "failed|kept|" ]]'
+
+# What -r does to the variables of the terminal. A dump has one line for each variable of $terminal_env.
+dump_env="for v in $terminal_env; do print -r -- \"\$v=\${(P)v-<unset>}\"; done"
+# $1 = commands. Dumps the variables after them to $ro_home/dump.
+terminal_dump() { terminal "$1; { $dump_env } > $ro_home/dump" }
+old_keys='export AWS_ACCESS_KEY_ID=old AWS_SECRET_ACCESS_KEY=old AWS_SESSION_TOKEN=old AWS_SECURITY_TOKEN=old AWS_CREDENTIAL_EXPIRATION=old'
+readonly_dump() {
+  print -r -- "AWS_ACCESS_KEY_ID=<unset>
+AWS_SECRET_ACCESS_KEY=<unset>
+AWS_SESSION_TOKEN=<unset>
+AWS_SECURITY_TOKEN=<unset>
+AWS_CREDENTIAL_EXPIRATION=<unset>
+AWS_PROFILE=claude-x
+AWS_DEFAULT_PROFILE=claude-x
+AWS_EB_PROFILE=claude-x
+AWS_REGION=<unset>
+AWS_DEFAULT_REGION=<unset>
+AWS_PROFILE_REGION=from-asp
+AWS_CONFIG_FILE=$ro_home/.aws/claude/config
+AWS_SHARED_CREDENTIALS_FILE=$ro_home/.aws/claude/credentials
+AWS_LOGIN_CACHE_DIRECTORY=<unset>
+AWS_LOGIN_CACHE_OWNER_PID=<unset>"
+}
+
+new_ro_home
+terminal_dump "$old_keys; aws-login -r"
+expect 'the terminal has the two files, the first read-only profile, no key, and no admin session' '[[ $(<$ro_home/dump) == $(readonly_dump) ]]'
+expect 'asp gets the first read-only profile and sees the two files' '[[ $(grep "^asp" $ro_home/calls) == "asp claude-x $ro_home/.aws/claude/config $ro_home/.aws/claude/credentials" ]]'
+expect 'both files stay when the shell exits' '[[ $(<$ro_home/.aws/claude/credentials) == $(credentials_of_run 1) && $(<$ro_home/.aws/claude/config) == $config_of_run ]]'
+
+new_ro_home
+terminal_dump "aws-login login-x; aws-login -r; print -l $ro_home/.aws/aws-login.*(N) > $ro_home/dirs-after-r"
+expect 'an earlier admin session of this shell is gone after -r' '[[ $(<$ro_home/dump) == $(readonly_dump) && -z $(<$ro_home/dirs-after-r) ]]'
+
+new_ro_home
+terminal "aws-login login-x
+  zsh -f -c 'source $ro_home/terminal.zsh; aws-login -r; $dump_env' > $ro_home/dump
+  [[ -e \$AWS_LOGIN_CACHE_DIRECTORY/session ]] && touch $ro_home/kept"
+expect 'an admin session of a parent shell stays, and the child shell leaves it' '[[ -e $ro_home/kept && $(<$ro_home/dump) == $(readonly_dump) ]]'
+
+new_ro_home
+terminal_dump "aws-login -r; aws-login -r"
+expect '-r works again in the same terminal' '[[ $(<$ro_home/dump) == $(readonly_dump) && $(<$ro_home/.aws/claude/credentials) == $(credentials_of_run 2) ]]'
+
+# $1 = the list, $2 = the on-login script. The terminal has an earlier admin session and exported keys.
+ro_failure_env() {
+  new_ro_home
+  terminal "$old_keys; aws-login login-x; { $dump_env } > $ro_home/before
+    print -r -- '$2' > $ro_home/on-login
+    AWS_LOGIN_READONLY_PROFILES='$1'; aws-login -r
+    { $dump_env } > $ro_home/after
+    [[ -e \$AWS_LOGIN_CACHE_DIRECTORY/session ]] && print -n 'session kept|'"
+  [[ $(<$ro_home/before) == *AWS_PROFILE=login-x* && $(<$ro_home/before) == $(<$ro_home/after) ]] && print same env
+  rm -rf $ro_home
+}
+expect 'a failed sign-in does not change the terminal' '[[ $(ro_failure_env "claude-x claude-y" "exit 1") == "session kept|same env" ]]'
+expect 'one failed AssumeRole does not change the terminal' '[[ $(ro_failure_env "claude-x claude-broken" "") == "session kept|same env" ]]'
 
 rm -rf $home $no_aws_home $hup_home $ro_homes
 exit $failed
