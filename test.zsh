@@ -284,7 +284,7 @@ wait_until() {
   return 1
 }
 
-# Runs the commands $1 in a new terminal of $ro_home.
+# Runs the commands $1 in a new terminal of $ro_home. zsh -c runs no exit hook when its last command is external.
 terminal() {
   HOME=$ro_home PATH=$ro_home/bin:$PATH zsh -f -c "unset $terminal_env; source $ro_home/terminal.zsh; $1"
 }
@@ -460,6 +460,28 @@ ro_failure_env() {
 }
 expect 'a failed sign-in does not change the terminal' '[[ $(ro_failure_env "claude-x claude-y" "exit 1") == "session kept|same env" ]]'
 expect 'one failed AssumeRole does not change the terminal' '[[ $(ro_failure_env "claude-x claude-broken" "") == "session kept|same env" ]]'
+
+# rm cannot delete the directory that $ro_home/undeletable names. The terminal has an earlier admin session.
+# $1 = commands before -r, $2 = the on-login script. Prints the result, and the admin sessions after rm works again and the shell exits.
+failed_deletion() {
+  new_ro_home
+  cat > $ro_home/bin/rm <<'EOF'
+#!/bin/sh
+[ ! -e "$HOME/undeletable" ] || [ "$2" != "$(cat "$HOME/undeletable")" ] || exit 1
+exec /bin/rm "$@"
+EOF
+  chmod +x $ro_home/bin/rm
+  terminal "aws-login login-x; $1; { $dump_env } > $ro_home/before
+    print -r -- '$2' > $ro_home/on-login
+    aws-login -r && print -n worked || print -n failed
+    { $dump_env } > $ro_home/after
+    rm $ro_home/undeletable; :"
+  [[ $(<$ro_home/before) == *AWS_PROFILE=login-x* && $(<$ro_home/before) == $(<$ro_home/after) ]] && print -n '|same env'
+  print "|$(admin_dirs)"
+  rm -rf $ro_home
+}
+expect '-r fails when it cannot delete its admin session' '[[ $(failed_deletion : "echo \$AWS_LOGIN_CACHE_DIRECTORY > \$HOME/undeletable") == "failed|same env|" ]]'
+expect '-r fails when it cannot delete the earlier admin session' '[[ $(failed_deletion "print -r -- \$AWS_LOGIN_CACHE_DIRECTORY > \$HOME/undeletable" "") == "failed|same env|" ]]'
 
 # Runs the lines from stdin in an interactive shell of $ro_home. Returns when the shell and all its children ended.
 interactive() {

@@ -58,7 +58,8 @@ _aws_login_readonly() {
   } always {
     _aws_login_delete_readonly_session
   }
-  _aws_login_delete_cache
+  # rm has printed why it failed. The terminal keeps its variables, so its exit tries again.
+  [[ ! -e $_aws_login_readonly_session ]] && _aws_login_delete_cache || return
   unset AWS_LOGIN_CACHE_DIRECTORY AWS_LOGIN_CACHE_OWNER_PID
   # Exported keys take priority over a profile.
   unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_SECURITY_TOKEN AWS_CREDENTIAL_EXPIRATION
@@ -156,7 +157,7 @@ _aws_exec() { _arguments '-p[profile]:profile:{_aws_profiles; compadd -a reply}'
 # Child shells inherit the variables. Only the shell that made the dir may delete it.
 # In a forked subshell, $$ is the pid of its parent.
 _aws_login_delete_cache() {
-  [[ "$AWS_LOGIN_CACHE_OWNER_PID" == "$sysparams[pid]" ]] && rm -rf "$AWS_LOGIN_CACHE_DIRECTORY"
+  [[ "$AWS_LOGIN_CACHE_OWNER_PID" != "$sysparams[pid]" ]] || rm -rf "$AWS_LOGIN_CACHE_DIRECTORY"
 }
 add-zsh-hook zshexit _aws_login_delete_cache
 
