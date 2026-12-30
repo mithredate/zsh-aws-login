@@ -536,26 +536,34 @@ interactive() {
 }
 
 # Ctrl-C reaches the sign-in and the subshell around it, not the interactive shell. The shell drops the input that it
-# has read, so the next line comes later.
+# has read, so the next line repeats until the shell runs it.
 new_ro_home
 cat > $ro_home/on-login <<'EOF'
 touch "$HOME/interrupted"
 kill -INT $PPID $$
 EOF
+after_ctrl_c="{ $dump_env } > $ro_home/after; print -l $ro_home/.aws/aws-login.*(N) > $ro_home/dirs-after-ctrl-c"
 {
   print -r -- "{ $dump_env } > $ro_home/before; aws-login -r"
-  until [[ -e $ro_home/interrupted ]]; do sleep 0.1; done
-  sleep 1
-  print -r -- "{ $dump_env } > $ro_home/after; print -l $ro_home/.aws/aws-login.*(N) > $ro_home/dirs-after-ctrl-c"
+  wait_until '[[ -e $ro_home/interrupted ]]'
+  wait_until 'print -r -- $after_ctrl_c; [[ -e $ro_home/dirs-after-ctrl-c ]]'
 } | interactive
 expect 'the admin session of -r is gone after Ctrl-C' '[[ -e $ro_home/dirs-after-ctrl-c && -z $(<$ro_home/dirs-after-ctrl-c) ]]'
 expect 'Ctrl-C does not change the terminal and writes no keys' '[[ -s $ro_home/after && $(<$ro_home/after) == $(<$ro_home/before) && ! -e $ro_home/.aws/claude/credentials ]]'
 
 # The window closes while the sign-in is open, and the sign-in ends after the shell. A sign-in makes a missing cache dir.
 new_ro_home
+cat > $ro_home/on-hup <<'EOF'
+shell=$(cat "$HOME/pid")
+kill -HUP $shell
+tries=0
+while kill -0 $shell && [ $tries -lt 100 ]; do sleep 0.1; tries=$((tries + 1)); done
+ls -d "$HOME"/.aws/aws-login.* > "$HOME/dirs-after-hup"
+mkdir -p "$AWS_LOGIN_CACHE_DIRECTORY"
+echo admin > "$AWS_LOGIN_CACHE_DIRECTORY/session"
+EOF
 print -r -- "aws-login login-x
-print 'kill -HUP \$(cat \$HOME/pid); sleep 1; ls -d \$HOME/.aws/aws-login.* > \$HOME/dirs-after-hup
-  mkdir -p \$AWS_LOGIN_CACHE_DIRECTORY; echo admin > \$AWS_LOGIN_CACHE_DIRECTORY/session' > $ro_home/on-login
+mv $ro_home/on-hup $ro_home/on-login
 aws-login -r
 touch $ro_home/alive" | interactive
 expect 'SIGHUP during the sign-in deletes each admin session of the shell' '[[ ! -e $ro_home/alive && -e $ro_home/dirs-after-hup && -z $(<$ro_home/dirs-after-hup) ]]'
