@@ -206,7 +206,7 @@ expect 'aws-exec runs an alias for the command' '[[ $(zsh -f -c "aws() { print -
 # There, aws is a script on PATH, so that it is a real process with arguments and an environment.
 # $ro_home/calls gets one line for each aws and asp call. The fake sign-in puts an admin session into the cache dir,
 # then runs $ro_home/on-login. The keys of role-x after the first sign-in are key-role-x-1, secret-role-x-1, and token-role-x-1.
-# AssumeRole fails without the admin session, and for role-broken.
+# AssumeRole fails without the admin session, and for role-broken. For role-short, its answer has no session token.
 terminal_env="$aws_env AWS_PROFILE_REGION AWS_CONFIG_FILE AWS_SHARED_CREDENTIALS_FILE AWS_LOGIN_CACHE_DIRECTORY AWS_LOGIN_CACHE_OWNER_PID"
 ro_homes=()
 new_ro_home() {
@@ -236,6 +236,11 @@ region = region-y
 role_arn = role-broken
 source_profile = login-x
 region = region-broken
+
+[profile claude-short]
+role_arn = role-short
+source_profile = login-x
+region = region-short
 
 [profile no-source]
 role_arn = role-z
@@ -282,6 +287,7 @@ case "$1 $2" in
       echo "cache $profile" >> "$calls"
     fi
     [ "$role" != role-broken ] || exit 254
+    [ "$role" != role-short ] || { printf 'key\tsecret\n'; exit; }
     id=$role-$(grep -c '^aws login' "$calls")
     printf 'key-%s\tsecret-%s\ttoken-%s\n' "$id" "$id" "$id" ;;
 esac
@@ -323,6 +329,7 @@ expect '-r with a profile argument prints a usage line and opens no browser' '[[
 expect '-r names a profile that does not exist and opens no browser' '[[ $(ro_refusal "claude-x nope" "") == "1||"*nope*"|0" ]]'
 expect '-r names a login profile in the list and opens no browser' '[[ $(ro_refusal "claude-x login-x" "") == "1||"*login-x*"|0" ]]'
 expect '-r names a profile without a source_profile and opens no browser' '[[ $(ro_refusal "claude-x no-source" "") == "1||"*no-source*"|0" ]]'
+expect '-r names a profile without a region and opens no browser' '[[ $(ro_refusal "claude-x staging-x" "") == "1||"*staging-x*"|0" ]]'
 # aws-exec without -p would run with the keys of a read-only profile default.
 expect '-r names a role profile default and opens no browser' '[[ $(ro_refusal default "" "print -l \"[default]\" \"role_arn = role-x\" \"source_profile = login-x\" > \$HOME/.aws/config") == "1||"*default*"|0" ]]'
 
@@ -386,6 +393,7 @@ ro_failure() {
 }
 expect 'a failed sign-in keeps both files and leaves no admin session' '[[ $(ro_failure "claude-x claude-y" "exit 1") == "failed|kept|" ]]'
 expect 'one failed AssumeRole keeps both files and leaves no admin session' '[[ $(ro_failure "claude-x claude-broken" "") == "failed|kept|" ]]'
+expect 'an AssumeRole answer without a key keeps both files and leaves no admin session' '[[ $(ro_failure "claude-x claude-short" "") == "failed|kept|" ]]'
 
 # What -r does to the variables of the terminal. A dump has one line for each variable of $terminal_env.
 dump_env="for v in $terminal_env; do print -r -- \"\$v=\${(P)v-<unset>}\"; done"

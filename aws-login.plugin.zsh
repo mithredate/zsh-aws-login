@@ -96,7 +96,7 @@ _aws_login_write_readonly_keys() {
   export AWS_LOGIN_CACHE_DIRECTORY=$session_dir
   export AWS_CONFIG_FILE=${AWS_CONFIG_FILE:-$HOME/.aws/config}
   export AWS_SHARED_CREDENTIALS_FILE=${AWS_SHARED_CREDENTIALS_FILE:-$HOME/.aws/credentials}
-  local -A role_arn source_profile
+  local -A role_arn source_profile region
   for profile; do
     if [[ "$profile" == default ]]; then
       print -u2 "aws-login: the read-only profile default needs another name, because aws-exec without -p would use its keys"
@@ -104,18 +104,18 @@ _aws_login_write_readonly_keys() {
     fi
     role_arn[$profile]=$(aws configure get role_arn --profile "$profile")
     source_profile[$profile]=$(aws configure get source_profile --profile "$profile")
-    if [[ -z "$role_arn[$profile]" || -z "$source_profile[$profile]" ]]; then
-      print -u2 "aws-login: the read-only profile $profile needs a role_arn and a source_profile in ~/.aws/config"
+    region[$profile]=$(aws configure get region --profile "$profile")
+    if [[ -z "$role_arn[$profile]" || -z "$source_profile[$profile]" || -z "$region[$profile]" ]]; then
+      print -u2 "aws-login: the read-only profile $profile needs a role_arn, a source_profile, and a region in ~/.aws/config"
       return 1
     fi
   done
   login_profile=$(_aws_login_chain_end "$source_profile[$1]")
   aws login --profile "$login_profile" || return
-  local duration region response credentials config
+  local duration response credentials config
   local -a keys
   for profile; do
     duration=$(aws configure get duration_seconds --profile "$profile")
-    region=$(aws configure get region --profile "$profile")
     # The AWS CLI caches the keys of a role in the middle of the chain under HOME. Here they end with the session dir.
     # Other calls keep the real HOME, because a version manager can need it to find aws.
     home=$HOME
@@ -124,13 +124,17 @@ _aws_login_write_readonly_keys() {
       --role-session-name aws-login ${duration:+--duration-seconds} $duration --output text \
       --query '[Credentials.AccessKeyId,Credentials.SecretAccessKey,Credentials.SessionToken]') || return
     keys=(${(ps:\t:)response})
+    if (( $#keys != 3 )); then
+      print -u2 "aws-login: the AssumeRole answer for $profile does not hold three keys"
+      return 1
+    fi
     credentials+="[$profile]
 aws_access_key_id = $keys[1]
 aws_secret_access_key = $keys[2]
 aws_session_token = $keys[3]
 "
     config+="[profile $profile]
-region = $region
+region = $region[$profile]
 "
   done
   # The new files start in the session dir, so a failure deletes them, and the move replaces each old file at once.
