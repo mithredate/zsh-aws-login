@@ -3,6 +3,7 @@ autoload -Uz add-zsh-hook
 # The cache dir is under ~/.aws, so a sandbox that hides ~/.aws hides the session too.
 # Profile: the argument, else AWS_PROFILE, else default if it exists.
 # A role profile cannot hold a login session, so the sign-in goes to the end of its source_profile chain.
+# -r: read-only keys for Claude instead of a session.
 aws-login() {
   if [[ "$1" == -r ]]; then
     _aws_login_readonly "${@:2}"
@@ -74,6 +75,8 @@ _aws_login_leave_readonly() {
 
 # Runs in a subshell, so the admin session and the keys never reach the terminal.
 _aws_login_write_readonly_keys() {
+  # Tracing would print the keys.
+  setopt local_options no_xtrace
   # A sign-in that outlives the shell makes the deleted directory again.
   trap _aws_login_delete_readonly_session EXIT
   _aws_login_leave_readonly

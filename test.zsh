@@ -469,5 +469,25 @@ kill -HUP \$\$
 touch $ro_home/alive" | interactive
 expect 'both files stay on SIGHUP' '[[ ! -e $ro_home/alive && $(<$ro_home/.aws/claude/credentials) == $(credentials_of_run 1) && $(<$ro_home/.aws/claude/config) == $config_of_run ]]'
 
+# Where a key could leak: the arguments and the environment of each process, the output, the trace, and the terminal.
+# Each tool that could handle the files records its arguments, its environment, and the modes of the files it gets.
+new_ro_home
+mkdir $ro_home/seen
+cat > $ro_home/bin/recorder <<'EOF'
+#!/bin/sh
+printf '%s\n' "${0##*/} $*" >> "$HOME/seen/args"
+/usr/bin/env >> "$HOME/seen/env"
+[ "${0##*/}" != mv ] || ls -l "$2" >> "$HOME/moved"
+PATH=/usr/bin:/bin exec "${0##*/}" "$@"
+EOF
+chmod +x $ro_home/bin/recorder
+for tool in awk cat chmod cp env install mkdir mktemp mv rm sed tee; do ln -s recorder $ro_home/bin/$tool; done
+terminal "umask 022; setopt xtrace; aws-login -r > $ro_home/seen/stdout 2> $ro_home/seen/stderr
+  unsetopt xtrace; typeset -x > $ro_home/seen/terminal-env" 2>/dev/null
+cp $ro_home/calls $ro_home/seen/
+expect 'the run with the recorder works and has a trace' '[[ $(<$ro_home/.aws/claude/credentials) == $(credentials_of_run 1) && $(<$ro_home/seen/stderr) == *aws-login* && $(<$ro_home/seen/args) == *mv* ]]'
+expect 'no key is in an argument, an environment, the output, or the trace' '[[ -z $(grep -lE "(key|secret|token)-role" $ro_home/seen/*) ]]'
+expect 'both files have mode 600 before the move, with no chmod on them' '[[ $(cut -c1-10 $ro_home/moved | tr "\n" " ") == "-rw------- -rw------- " && $(grep ^chmod $ro_home/seen/args) == "chmod 700 $ro_home/.aws/claude" ]]'
+
 rm -rf $home $no_aws_home $hup_home $ro_homes
 exit $failed
