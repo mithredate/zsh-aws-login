@@ -1,4 +1,5 @@
 autoload -Uz add-zsh-hook
+zmodload zsh/system
 
 # The cache dir is under ~/.aws, so a sandbox that hides ~/.aws hides the session too.
 # Profile: the argument, else AWS_PROFILE, else default if it exists.
@@ -23,7 +24,7 @@ aws-login() {
   if [[ -z "$AWS_LOGIN_CACHE_DIRECTORY" ]]; then
     local cache_dir
     cache_dir="$(mktemp -d "$HOME/.aws/aws-login.XXXXXX")" || return
-    export AWS_LOGIN_CACHE_DIRECTORY="$cache_dir" AWS_LOGIN_CACHE_OWNER_PID=$$
+    export AWS_LOGIN_CACHE_DIRECTORY="$cache_dir" AWS_LOGIN_CACHE_OWNER_PID=$sysparams[pid]
   fi
   aws login --profile "$login_profile" || return
   asp "$profile"
@@ -151,8 +152,9 @@ _aws_exec() { _arguments '-p[profile]:profile:{_aws_profiles; compadd -a reply}'
 (( $+functions[compdef] )) && compdef _aws_exec aws-exec
 
 # Child shells inherit the variables. Only the shell that made the dir may delete it.
+# In a forked subshell, $$ is the pid of its parent.
 _aws_login_delete_cache() {
-  [[ "$AWS_LOGIN_CACHE_OWNER_PID" == "$$" ]] && rm -rf "$AWS_LOGIN_CACHE_DIRECTORY"
+  [[ "$AWS_LOGIN_CACHE_OWNER_PID" == "$sysparams[pid]" ]] && rm -rf "$AWS_LOGIN_CACHE_DIRECTORY"
 }
 add-zsh-hook zshexit _aws_login_delete_cache
 

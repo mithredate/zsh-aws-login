@@ -389,6 +389,17 @@ terminal "aws-login login-x
   [[ -e \$AWS_LOGIN_CACHE_DIRECTORY/session ]] && touch $ro_home/kept"
 expect 'an admin session of a parent shell stays, and the child shell leaves it' '[[ -e $ro_home/kept && $(<$ro_home/dump) == $(readonly_dump) ]]'
 
+# A forked subshell has the same $$ as its parent.
+new_ro_home
+terminal "aws-login login-x
+  (aws-login -r; $dump_env) > $ro_home/dump
+  [[ -e \$AWS_LOGIN_CACHE_DIRECTORY/session ]] && touch $ro_home/kept"
+expect 'an admin session of a parent shell stays, and the subshell leaves it' '[[ -e $ro_home/kept && $(<$ro_home/dump) == $(readonly_dump) ]]'
+
+new_ro_home
+terminal "(aws-login login-x; aws-login -r; $dump_env) > $ro_home/dump"
+expect 'an earlier admin session of this subshell is gone after -r' '[[ $(<$ro_home/dump) == $(readonly_dump) && -z $(admin_dirs) ]]'
+
 new_ro_home
 terminal_dump "aws-login -r; aws-login -r"
 expect '-r works again in the same terminal' '[[ $(<$ro_home/dump) == $(readonly_dump) && $(<$ro_home/.aws/claude/credentials) == $(credentials_of_run 2) ]]'
