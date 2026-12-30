@@ -202,5 +202,81 @@ expect 'aws-exec -p without a command fails and calls no aws' '[[ $(exec_usage "
 # Aliases are not expanded inside a function, so aws-exec expands an alias for the command itself.
 expect 'aws-exec runs an alias for the command' '[[ $(zsh -f -c "aws() { print -r -- AWS_ACCESS_KEY_ID=k }; source $plugin; alias say=\"print -r -- got\"; aws-exec say it") == "got it" ]]'
 
-rm -rf $home $no_aws_home $hup_home
+# aws-login -r writes keys of the read-only profiles to files. Each run uses the fake home $ro_home.
+# There, aws is a script on PATH, so that it is a real process with arguments and an environment.
+# $ro_home/calls gets one line for each aws and asp call.
+terminal_env="$aws_env AWS_PROFILE_REGION AWS_CONFIG_FILE AWS_SHARED_CREDENTIALS_FILE AWS_LOGIN_CACHE_DIRECTORY AWS_LOGIN_CACHE_OWNER_PID"
+ro_homes=()
+new_ro_home() {
+  ro_home=$(mktemp -d "${TMPDIR:-/tmp}/aws-login-test.XXXXXX") || exit 1
+  ro_homes+=($ro_home)
+  mkdir -m 700 $ro_home/.aws $ro_home/bin
+  touch $ro_home/calls
+  cat > $ro_home/.aws/config <<'EOF'
+[default]
+region = region-default
+
+[profile login-x]
+region = region-login
+
+[profile claude-x]
+role_arn = role-x
+source_profile = login-x
+region = region-x
+duration_seconds = 43200
+
+[profile claude-y]
+role_arn = role-y
+source_profile = login-x
+region = region-y
+
+[profile no-source]
+role_arn = role-z
+EOF
+  cat > $ro_home/bin/aws <<'EOF'
+#!/bin/sh
+printf '%s\n' "aws $*" >> "$HOME/calls"
+config=${AWS_CONFIG_FILE:-$HOME/.aws/config}
+# $1 = file, $2 = section, $3 = key
+ini() { awk -v s="[$2]" -v k="$3" '/^\[/ { on = $0 == s } on && $1 == k { print $3; found = 1 } END { exit !found }' "$1"; }
+case "$1 $2" in
+  "configure list-profiles") sed -n 's/^\[\(profile \)*\(.*\)\]$/\2/p' "$config" ;;
+  "configure get")
+    section="profile $5"; [ "$5" = default ] && section=default
+    ini "$config" "$section" "$3" ;;
+esac
+EOF
+  chmod +x $ro_home/bin/aws
+  cat > $ro_home/terminal.zsh <<EOF
+unset $terminal_env
+AWS_LOGIN_READONLY_PROFILES="claude-x claude-y"
+asp() {
+  print -r -- "asp \$1" >> $ro_home/calls
+  grep -qxF "[profile \$1]" \${AWS_CONFIG_FILE:-$ro_home/.aws/config} || return
+  export AWS_PROFILE=\$1 AWS_DEFAULT_PROFILE=\$1 AWS_EB_PROFILE=\$1 AWS_PROFILE_REGION=from-asp
+}
+source $plugin
+EOF
+}
+
+# Runs the commands $1 in a new terminal of $ro_home.
+terminal() {
+  HOME=$ro_home PATH=$ro_home/bin:$PATH zsh -f -c "source $ro_home/terminal.zsh; $1"
+}
+
+# $1 = AWS_LOGIN_READONLY_PROFILES, $2 = arguments after -r. Prints: status|stdout|stderr|sign-ins.
+ro_refusal() {
+  new_ro_home
+  terminal "AWS_LOGIN_READONLY_PROFILES='$1'; aws-login -r $2" > $ro_home/stdout 2> $ro_home/stderr
+  print -r -- "$?|$(<$ro_home/stdout)|$(<$ro_home/stderr)|$(grep -c '^aws login' $ro_home/calls)"
+  rm -rf $ro_home
+}
+expect '-r with an empty list prints a usage line and opens no browser' '[[ $(ro_refusal "" "") == "1||usage: aws-login -r"*"|0" ]]'
+expect '-r with an unset list prints a usage line and opens no browser' '[[ $(ro_refusal "'"'; unset AWS_LOGIN_READONLY_PROFILES; : '"'" "") == "1||usage: aws-login -r"*"|0" ]]'
+expect '-r with a profile argument prints a usage line and opens no browser' '[[ $(ro_refusal "claude-x" login-x) == "1||usage: aws-login -r"*"|0" ]]'
+expect '-r names a profile that does not exist and opens no browser' '[[ $(ro_refusal "claude-x nope" "") == "1||"*nope*"|0" ]]'
+expect '-r names a login profile in the list and opens no browser' '[[ $(ro_refusal "claude-x login-x" "") == "1||"*login-x*"|0" ]]'
+expect '-r names a profile without a source_profile and opens no browser' '[[ $(ro_refusal "claude-x no-source" "") == "1||"*no-source*"|0" ]]'
+
+rm -rf $home $no_aws_home $hup_home $ro_homes
 exit $failed

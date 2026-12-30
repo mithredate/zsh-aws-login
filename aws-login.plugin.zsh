@@ -4,6 +4,10 @@ autoload -Uz add-zsh-hook
 # Profile: the argument, else AWS_PROFILE, else default if it exists.
 # A role profile cannot hold a login session, so the sign-in goes to the end of its source_profile chain.
 aws-login() {
+  if [[ "$1" == -r ]]; then
+    _aws_login_readonly "${@:2}"
+    return
+  fi
   local profile=${1:-$AWS_PROFILE}
   if [[ -z "$profile" ]]; then
     if aws configure list-profiles | grep -qx default; then
@@ -29,6 +33,25 @@ aws-login() {
   asp "$profile"
 }
 compctl -K _aws_profiles aws-login
+
+# Gives Claude keys of the read-only profiles that AWS_LOGIN_READONLY_PROFILES names.
+_aws_login_readonly() {
+  local -a profiles=(${(u)=AWS_LOGIN_READONLY_PROFILES})
+  if (( $# || ! $#profiles )); then
+    print -u2 "usage: aws-login -r  (AWS_LOGIN_READONLY_PROFILES names the read-only profiles)"
+    return 1
+  fi
+  local profile
+  local -A role_arn source_profile
+  for profile in $profiles; do
+    role_arn[$profile]=$(aws configure get role_arn --profile "$profile")
+    source_profile[$profile]=$(aws configure get source_profile --profile "$profile")
+    if [[ -z "$role_arn[$profile]" || -z "$source_profile[$profile]" ]]; then
+      print -u2 "aws-login: the read-only profile $profile needs a role_arn and a source_profile in ~/.aws/config"
+      return 1
+    fi
+  done
+}
 
 # Runs one command with keys exported from a profile, for tools whose AWS SDK cannot read a login session.
 # The keys stay in a subshell. Profile: -p <profile>, else default. AWS_PROFILE is ignored.
