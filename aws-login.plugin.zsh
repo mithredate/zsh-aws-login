@@ -6,7 +6,7 @@ zmodload zsh/system
 # A role profile cannot hold a login session, so the sign-in goes to the end of its source_profile chain.
 # -r: read-only keys for Claude instead of a session.
 aws-login() {
-  if [[ "$1" == -r ]]; then
+  if [[ "${1:-}" == -r ]]; then
     _aws_login_readonly "${@:2}"
     return
   fi
@@ -45,6 +45,7 @@ _aws_login_chain_end() {
 
 # Gives Claude keys of the read-only profiles that AWS_LOGIN_READONLY_PROFILES names.
 _aws_login_readonly() {
+  emulate -L zsh
   local -a profiles=(${(u)=AWS_LOGIN_READONLY_PROFILES})
   if (( $# || ! $#profiles )); then
     print -u2 "usage: aws-login -r  (AWS_LOGIN_READONLY_PROFILES names the read-only profiles)"
@@ -70,7 +71,7 @@ _aws_login_readonly() {
 
 # Takes a terminal where aws-login -r ran back to the admin config file.
 _aws_login_leave_readonly() {
-  [[ "$AWS_CONFIG_FILE" == "$HOME/.aws/claude/config" ]] || return 0
+  [[ "${AWS_CONFIG_FILE:-}" == "$HOME/.aws/claude/config" ]] || return 0
   unset AWS_CONFIG_FILE AWS_SHARED_CREDENTIALS_FILE
   unset AWS_PROFILE AWS_DEFAULT_PROFILE AWS_EB_PROFILE AWS_PROFILE_REGION
 }
@@ -168,11 +169,11 @@ _aws_exec() { _arguments '-p[profile]:profile:{_aws_profiles; compadd -a reply}'
 # Child shells inherit the variables. Only the shell that made the dir may delete it.
 # In a forked subshell, $$ is the pid of its parent.
 _aws_login_delete_cache() {
-  [[ "$AWS_LOGIN_CACHE_OWNER_PID" != "$sysparams[pid]" ]] || rm -rf "$AWS_LOGIN_CACHE_DIRECTORY"
+  [[ "${AWS_LOGIN_CACHE_OWNER_PID:-}" != "$sysparams[pid]" ]] || rm -rf "$AWS_LOGIN_CACHE_DIRECTORY"
 }
 add-zsh-hook zshexit _aws_login_delete_cache
 
 _aws_login_delete_readonly_session() {
-  [[ -n "$_aws_login_readonly_session" ]] && rm -rf "$_aws_login_readonly_session"
+  [[ -z "${_aws_login_readonly_session:-}" ]] || rm -rf "$_aws_login_readonly_session"
 }
 add-zsh-hook zshexit _aws_login_delete_readonly_session

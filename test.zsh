@@ -290,6 +290,7 @@ EOF
   cat > $ro_home/terminal.zsh <<EOF
 AWS_LOGIN_READONLY_PROFILES="claude-x claude-y"
 asp() {
+  emulate -L zsh
   print -r -- "asp \$1 \$AWS_CONFIG_FILE \$AWS_SHARED_CREDENTIALS_FILE" >> $ro_home/calls
   grep -qxF -e "[profile \$1]" -e "[\$1]" \${AWS_CONFIG_FILE:-$ro_home/.aws/config} || return
   export AWS_PROFILE=\$1 AWS_DEFAULT_PROFILE=\$1 AWS_EB_PROFILE=\$1 AWS_PROFILE_REGION=from-asp
@@ -440,6 +441,21 @@ new_ro_home
 terminal_dump "aws-login -r; aws-login -r"
 expect '-r works again in the same terminal' '[[ $(<$ro_home/dump) == $(readonly_dump) && $(<$ro_home/.aws/claude/credentials) == $(credentials_of_run 2) ]]'
 
+# The options of the terminal do not change the result. claude-y has no duration_seconds, and the terminal has no session.
+for option in err_return err_exit no_unset ksh_arrays; do
+  new_ro_home
+  terminal_dump "setopt $option; aws-login -r" 2> $ro_home/stderr
+  expect "-r works with $option" '[[ $(<$ro_home/dump) == $(readonly_dump) && $(<$ro_home/.aws/claude/credentials) == $(credentials_of_run 1) && -z $(<$ro_home/stderr) ]]'
+done
+expect '-r with an unset list prints the usage line with no_unset' '[[ $(ro_refusal "'"'; unset AWS_LOGIN_READONLY_PROFILES; : '"'" "" "setopt no_unset") == "1||usage: aws-login -r"*"|0" ]]'
+new_ro_home
+terminal 'aws-login login-x; setopt no_unset; aws-login; aws-login default' 2> $ro_home/stderr
+expect 'aws-login without -r works with no_unset in a terminal with a session' '[[ $(grep "^aws login" $ro_home/calls) == "aws login --profile login-x
+aws login --profile login-x
+aws login --profile default" && -z $(<$ro_home/stderr) ]]'
+terminal 'setopt no_unset' 2> $ro_home/stderr
+expect 'a shell without a session exits with no error with no_unset' '[[ $? == 0 && -z $(<$ro_home/stderr) ]]'
+
 # $1 = commands before aws-login, $2 = its arguments. Prints the last sign-in, the last asp call, and the variables,
 # without the parts that differ in each terminal.
 login_after() {
@@ -564,7 +580,7 @@ PATH=/usr/bin:/bin exec "${0##*/}" "$@"
 EOF
 chmod +x $ro_home/bin/recorder
 for tool in awk cat chmod cp env install mkdir mktemp mv rm sed tee; do ln -s recorder $ro_home/bin/$tool; done
-terminal "umask 022; setopt xtrace; aws-login -r > $ro_home/seen/stdout 2> $ro_home/seen/stderr
+terminal "umask 022; setopt xtrace all_export; aws-login -r > $ro_home/seen/stdout 2> $ro_home/seen/stderr
   unsetopt xtrace; typeset -x > $ro_home/seen/terminal-env" 2>/dev/null
 cp $ro_home/calls $ro_home/seen/
 expect 'the run with the recorder works and has a trace' '[[ $(<$ro_home/.aws/claude/credentials) == $(credentials_of_run 1) && $(<$ro_home/seen/stderr) == *aws-login* && $(<$ro_home/seen/args) == *mv* ]]'
