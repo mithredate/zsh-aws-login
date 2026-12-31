@@ -368,9 +368,11 @@ print old > $ro_home/.aws/claude/config
 # A reader that opened the old file still sees the old content only if the run replaced the file as a whole.
 ln $ro_home/.aws/claude/credentials $ro_home/old-credentials
 ln $ro_home/.aws/claude/config $ro_home/old-config
+print -r -- 'echo "$AWS_LOGIN_CACHE_DIRECTORY" > "$HOME/sign-in-dir"' > $ro_home/on-login
 # The exit hook would hide an admin session that -r left, so the checks for one look before the shell exits.
 terminal "umask 022; aws-login -r && print -l $ro_home/.aws/aws-login.*(N) > $ro_home/dirs-after-r"
 expect '-r returns 0 on success' '[[ $? == 0 ]]'
+expect '-r signs in with a session directory under ~/.aws' '[[ $(<$ro_home/sign-in-dir) == $ro_home/.aws/aws-login.* ]]'
 expect '-r signs in once, with the login profile of the read-only profiles' '[[ $(grep "^aws login" $ro_home/calls) == "aws login --profile login-x" ]]'
 expect '-r replaces the credentials file with the keys of each read-only profile' '[[ $(<$ro_home/.aws/claude/credentials) == $(credentials_of_run 1) ]]'
 expect '-r replaces the config file with the region of each read-only profile' '[[ $(<$ro_home/.aws/claude/config) == $config_of_run ]]'
