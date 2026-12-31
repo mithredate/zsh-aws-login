@@ -8,6 +8,8 @@ zmodload zsh/system
 # A role profile cannot hold a login session, so the sign-in goes to the end of its source_profile chain.
 # -r: read-only keys for Claude instead of a session.
 aws-login() {
+  # The Bash tool of Claude Code copies this function without the module. Then each shell has the same empty pid.
+  zmodload zsh/system
   if [[ "${1:-}" == -r ]]; then
     __aws_login_readonly "${@:2}"
     return
