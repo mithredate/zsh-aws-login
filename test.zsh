@@ -512,6 +512,16 @@ terminal "aws-login -r
 expect 'aws-exec without -p fails after -r' '[[ $(<$ro_home/exec-status) != 0 && ! -e $ro_home/exec-ran ]]'
 expect 'aws-exec -p runs the command with the read-only keys after -r' '[[ $(grep "^AWS_ACCESS_KEY_ID=" $ro_home/exec-env) == AWS_ACCESS_KEY_ID=key-role-x-1 ]]'
 
+# The Bash tool of Claude Code copies the functions of the terminal, except each name with exactly one leading underscore.
+zsh -f -c "source $plugin; functions \${(k)functions:#_[^_]*}" > $home/copied-functions
+plugin=$home/copied-functions new_ro_home
+terminal "aws-login staging-x; aws-login -r; { $dump_env } > $ro_home/dump
+  export AWS_SESSION_TOKEN=old; aws-exec -p claude-x env > $ro_home/exec-env" 2> $ro_home/stderr
+expect 'aws-login signs in with the end of the chain in the Bash tool' '[[ $(grep "^aws login" $ro_home/calls | head -1) == "aws login --profile login-x" ]]'
+expect 'aws-login -r works in the Bash tool' '[[ $(<$ro_home/dump) == $(readonly_dump) && $(<$ro_home/.aws/claude/credentials) == $(credentials_of_run 2) ]]'
+expect 'aws-exec passes no old session token in the Bash tool' '[[ $(grep -E "^AWS_(ACCESS_KEY_ID|SESSION_TOKEN)=" $ro_home/exec-env) == AWS_ACCESS_KEY_ID=key-role-x-2 ]]'
+expect 'no function is missing in the Bash tool' '[[ -z $(<$ro_home/stderr) ]]'
+
 # Ctrl-C and a closed window end each process of the job, so the subshell that called aws-login -r cannot clean up.
 # $1 = the signal. Prints the sign-ins and the admin sessions that are left.
 signal_in_subshell() {
